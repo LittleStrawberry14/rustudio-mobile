@@ -2897,22 +2897,29 @@ impl Editor {
 
         // Keep LayerId/Order stable across IME open/close so TextEdits inside the
         // drawer never lose focus when the Android keyboard animates in or out.
+        let area_pos = drawer_rect.min + slide_off;
         egui::Area::new(egui::Id::new("mobile_drawer_sheet"))
             .order(if scripts_expanded { egui::Order::Foreground } else { egui::Order::Middle })
-            .fixed_pos(drawer_rect.min + slide_off)
+            .fixed_pos(area_pos)
+            .default_size(drawer_rect.size())
             .interactable(self.mobile_ui.open_drawer.is_some())
             .show(ctx, |ui| {
                 ui.multiply_opacity(ease.powf(0.75));
-                ui.set_min_size(drawer_rect.size());
-                ui.set_max_size(drawer_rect.size());
-                Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(24, 27, 34, 245))
-                    .stroke(glass_border())
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_min_size(drawer_rect.size() - Vec2::splat(16.0));
-                        ui.set_max_size(drawer_rect.size() - Vec2::splat(16.0));
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(Rect::from_min_size(area_pos, drawer_rect.size())),
+                    |ui| {
+                        ui.set_min_size(drawer_rect.size());
+                        ui.set_max_size(drawer_rect.size());
+                        Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(24, 27, 34, 245))
+                            .stroke(glass_border())
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                let inner = drawer_rect.size() - Vec2::splat(16.0);
+                                ui.set_width(inner.x.max(120.0));
+                                ui.set_min_height(inner.y.max(80.0));
+                                ui.set_max_height(inner.y.max(80.0));
 
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(drawer.title()).size(13.5).strong().color(theme::TEXT));
@@ -2929,19 +2936,44 @@ impl Editor {
                                     }
                                 }
                                 if drawer == MobileDrawer::Output {
-                                    if icon_pill(ui, "copy", 26.0, false, theme::TEXT, "Copy Output").clicked() {
-                                        let text: String = self
-                                            .game
-                                            .log
-                                            .iter()
-                                            .map(|l| l.text.as_str())
-                                            .collect::<Vec<_>>()
-                                            .join("\n");
+                                    let has_sel = self.output_view.has_selection();
+                                    let copy_tip = if has_sel { "Copy Selection" } else { "Copy All Output" };
+                                    if icon_pill(ui, "copy", 26.0, has_sel, theme::TEXT, copy_tip).clicked() {
+                                        let text = self
+                                            .output_view
+                                            .selected_text(&self.game.log)
+                                            .unwrap_or_else(|| {
+                                                self.game
+                                                    .log
+                                                    .iter()
+                                                    .map(|l| l.text.as_str())
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n")
+                                            });
                                         if !text.is_empty() {
                                             android_bridge::haptic(HapticKind::Click);
                                             android_bridge::clipboard_set(&text);
                                             ctx.copy_text(text);
+                                            self.info(if has_sel { "Copied selection" } else { "Copied output" });
                                         }
+                                    }
+                                    let sel_tip = if self.output_view.touch_select {
+                                        "Text Select Mode (On — drag to highlight)"
+                                    } else {
+                                        "Text Select Mode (Off — drag to scroll)"
+                                    };
+                                    if icon_pill(
+                                        ui,
+                                        "cursor-text",
+                                        26.0,
+                                        self.output_view.touch_select,
+                                        theme::TEXT,
+                                        sel_tip,
+                                    )
+                                    .clicked()
+                                    {
+                                        android_bridge::haptic(HapticKind::Tick);
+                                        self.output_view.touch_select = !self.output_view.touch_select;
                                     }
                                 }
                                 if matches!(
@@ -3004,6 +3036,7 @@ impl Editor {
                             }
                         });
                     });
+                });
             });
     }
 
@@ -3342,20 +3375,24 @@ impl Editor {
             }
         }
 
+        let active = self.mobile_ui.active_script;
+        let mut toolbar_touched = false;
         egui::ScrollArea::horizontal()
             .id_salt("mobile_script_toolbar")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
-                    let active = self.mobile_ui.active_script;
-                    let clip_btn = |ui: &mut egui::Ui, lbl: &str| {
-                        ui.add(
+                    let mut clip_btn = |ui: &mut egui::Ui, lbl: &str| {
+                        let resp = ui.add(
                             egui::Button::new(RichText::new(lbl).size(11.0).color(theme::TEXT).strong())
                                 .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 18))
                                 .corner_radius(6.0),
-                        )
-                        .clicked()
+                        );
+                        if resp.is_pointer_button_down_on() || resp.clicked() {
+                            toolbar_touched = true;
+                        }
+                        resp.clicked()
                     };
                     if clip_btn(ui, "All") {
                         if let Some(r) = active {
@@ -3408,22 +3445,26 @@ impl Editor {
                         }
                     }
                     ui.separator();
-                    for (lbl, txt) in [
-                        ("Tab", "\t"),
-                        ("()", "()"),
-                        ("{}", "{}"),
-                        ("\"\"", "\"\""),
-                        ("=", " = "),
-                        (":", ":"),
-                        ("local", "local "),
-                        ("end", "end\n"),
+                    for (lbl, txt, back) in [
+                        ("Tab", "\t", 0usize),
+                        ("()", "()", 1),
+                        ("{}", "{}", 1),
+                        ("\"\"", "\"\"", 1),
+                        ("=", " = ", 0),
+                        (":", ":", 0),
+                        ("local", "local ", 0),
+                        ("end", "end\n", 0),
                     ] {
-                        if ui.small_button(lbl).clicked() {
+                        let resp = ui.small_button(lbl);
+                        if resp.is_pointer_button_down_on() || resp.clicked() {
+                            toolbar_touched = true;
+                        }
+                        if resp.clicked() {
                             if let Some(r) = active {
                                 self.script_mobile_action(
                                     ui.ctx(),
                                     r,
-                                    crate::script_editor::ScriptMobileAction::Insert(txt),
+                                    crate::script_editor::ScriptMobileAction::InsertWithOffset(txt, back),
                                 );
                             } else {
                                 android_bridge::push_ime_text(txt.to_string());
@@ -3436,6 +3477,15 @@ impl Editor {
 
         if let Some(r) = self.mobile_ui.active_script {
             self.script_tab_ui(ui, r);
+        }
+        // Re-assert focus AFTER `script_tab_ui` so `TextEdit`'s own
+        // `clicked_elsewhere()` on pointer-down/up over the snippet/clipboard
+        // toolbar cannot surrender focus and dismiss Android's soft keyboard.
+        if toolbar_touched {
+            android_bridge::keep_keyboard_alive();
+            if let Some(r) = active {
+                ui.ctx().memory_mut(|m| m.request_focus(egui::Id::new(("script_text", r))));
+            }
         }
     }
 

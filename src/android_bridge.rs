@@ -44,6 +44,7 @@ static BACK_PRESSED: AtomicBool = AtomicBool::new(false);
 static TRIM_MEMORY_LEVEL: AtomicI32 = AtomicI32::new(0);
 static SAF_RESULT: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
 static KEYBOARD_SHOWN: AtomicBool = AtomicBool::new(false);
+static HIDE_DEBOUNCE_FRAMES: AtomicU8 = AtomicU8::new(0);
 static ORIENTATION_MODE: AtomicU8 = AtomicU8::new(0); // 0=Auto, 1=Landscape, 2=Portrait
 static HAPTICS_ENABLED: AtomicBool = AtomicBool::new(true);
 static APP_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -206,16 +207,40 @@ pub fn open_saf_picker() -> bool {
     }
 }
 
+/// Frames of consecutive `wants_keyboard == false` required before hiding the
+/// soft keyboard, so brief focus transitions (e.g. tapping a Script Editor
+/// snippet or clipboard button) never dismiss Android's IME.
+const KEYBOARD_HIDE_DEBOUNCE_FRAMES: u8 = 12;
+
 pub fn sync_keyboard(wants_keyboard: bool) {
-    let prev = KEYBOARD_SHOWN.swap(wants_keyboard, Ordering::AcqRel);
-    if prev != wants_keyboard {
-        if let Some(cb) = CALLBACKS.get() {
-            (cb.set_keyboard)(wants_keyboard);
+    if wants_keyboard {
+        HIDE_DEBOUNCE_FRAMES.store(0, Ordering::Relaxed);
+        let prev = KEYBOARD_SHOWN.swap(true, Ordering::AcqRel);
+        if !prev {
+            if let Some(cb) = CALLBACKS.get() {
+                (cb.set_keyboard)(true);
+            }
+        }
+    } else if KEYBOARD_SHOWN.load(Ordering::Acquire) {
+        let count = HIDE_DEBOUNCE_FRAMES.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        if count >= KEYBOARD_HIDE_DEBOUNCE_FRAMES {
+            HIDE_DEBOUNCE_FRAMES.store(0, Ordering::Relaxed);
+            KEYBOARD_SHOWN.store(false, Ordering::Release);
+            if let Some(cb) = CALLBACKS.get() {
+                (cb.set_keyboard)(false);
+            }
         }
     }
 }
 
+/// Resets the keyboard-hide debounce counter so tapping a toolbar/snippet
+/// button next to a text field never causes the soft keyboard to dismiss.
+pub fn keep_keyboard_alive() {
+    HIDE_DEBOUNCE_FRAMES.store(0, Ordering::Relaxed);
+}
+
 pub fn show_keyboard_now() {
+    HIDE_DEBOUNCE_FRAMES.store(0, Ordering::Relaxed);
     KEYBOARD_SHOWN.store(true, Ordering::Release);
     if let Some(cb) = CALLBACKS.get() {
         (cb.set_keyboard)(true);
@@ -223,6 +248,7 @@ pub fn show_keyboard_now() {
 }
 
 pub fn hide_keyboard_now() {
+    HIDE_DEBOUNCE_FRAMES.store(0, Ordering::Relaxed);
     KEYBOARD_SHOWN.store(false, Ordering::Release);
     if let Some(cb) = CALLBACKS.get() {
         (cb.set_keyboard)(false);
@@ -345,5 +371,29 @@ mod tests {
             .collect();
         assert_eq!(pressed_keys, vec![egui::Key::Enter, egui::Key::Enter]);
         assert_eq!(texts, vec!["if x then", "print(1)"]);
+    }
+
+    #[test]
+    fn keyboard_hide_is_debounced_across_brief_focus_drops() {
+        hide_keyboard_now();
+        sync_keyboard(true);
+        assert!(KEYBOARD_SHOWN.load(Ordering::Acquire));
+
+        // Brief focus drops (e.g. tapping a Script Editor snippet button) keep keyboard alive.
+        for _ in 0..(KEYBOARD_HIDE_DEBOUNCE_FRAMES - 1) {
+            sync_keyboard(false);
+            assert!(KEYBOARD_SHOWN.load(Ordering::Acquire));
+        }
+
+        // Calling keep_keyboard_alive resets the debounce window.
+        keep_keyboard_alive();
+        sync_keyboard(false);
+        assert!(KEYBOARD_SHOWN.load(Ordering::Acquire));
+
+        // Sustained focus loss eventually hides.
+        for _ in 0..KEYBOARD_HIDE_DEBOUNCE_FRAMES {
+            sync_keyboard(false);
+        }
+        assert!(!KEYBOARD_SHOWN.load(Ordering::Acquire));
     }
 }

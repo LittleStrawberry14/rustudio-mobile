@@ -263,6 +263,9 @@ pub enum ScriptMobileAction<'a> {
     Copy,
     Cut,
     Insert(&'a str),
+    /// Inserts text and moves the cursor back by `cursor_back` chars (e.g. `1`
+    /// for `"()"`, `"{}"`, `"\"\""` so the caret lands inside the pair).
+    InsertWithOffset(&'a str, usize),
 }
 
 impl Editor {
@@ -344,7 +347,11 @@ impl Editor {
                 );
                 Some(copied)
             }
-            ScriptMobileAction::Insert(ins) => {
+            ScriptMobileAction::Insert(ins) | ScriptMobileAction::InsertWithOffset(ins, _) => {
+                let back = match action {
+                    ScriptMobileAction::InsertWithOffset(_, n) => n,
+                    _ => 0,
+                };
                 if ins.is_empty() {
                     ctx.memory_mut(|m| m.request_focus(editor_id));
                     return None;
@@ -353,7 +360,7 @@ impl Editor {
                 let mut next: String = chars[..lo].iter().collect();
                 next.push_str(ins);
                 next.extend(&chars[hi..]);
-                let new_pos = lo + ins_len;
+                let new_pos = (lo + ins_len).saturating_sub(back.min(ins_len));
                 buf.text = next.clone();
                 buf.edited = Instant::now();
                 buf.checked = None;
