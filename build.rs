@@ -206,6 +206,30 @@ fn git_sha() {
     }
 }
 
+/// iOS only: the vendored Luau compiler and zstd objects reference
+/// `__chkstk_darwin` (clang stack probes). That symbol lives in
+/// libclang_rt.ios.a, which .cargo/config.toml asks the linker for, but
+/// the archive sits in the active Xcode toolchain's clang resource dir,
+/// which is not on the default search path. Ask the iOS clang where its
+/// resource dir is and add the darwin lib dir to the search path.
+fn ios_clang_rt() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
+        return;
+    }
+    let out = std::process::Command::new("xcrun")
+        .args(["-sdk", "iphoneos", "clang", "-print-resource-dir"])
+        .output();
+    if let Ok(out) = out {
+        if out.status.success() {
+            let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let darwin = std::path::Path::new(&dir).join("lib").join("darwin");
+            if darwin.join("libclang_rt.ios.a").exists() {
+                println!("cargo:rustc-link-search=native={}", darwin.display());
+            }
+        }
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/icons/rustudio.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -215,6 +239,7 @@ fn main() {
             .expect("compile Windows application icon");
     }
 
+    ios_clang_rt();
     plugin_claims();
     engine_tables();
     git_sha();
