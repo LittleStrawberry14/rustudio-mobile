@@ -2945,7 +2945,13 @@ impl Editor {
                                         }
                                     }
                                 }
-                                if matches!(drawer, MobileDrawer::Scripts | MobileDrawer::Output) {
+                                if matches!(
+                                    drawer,
+                                    MobileDrawer::Scripts
+                                        | MobileDrawer::Output
+                                        | MobileDrawer::Properties
+                                        | MobileDrawer::Explorer
+                                ) {
                                     if icon_pill(ui, "keyboard", 26.0, false, theme::TEXT, "Show Keyboard").clicked() {
                                         android_bridge::show_keyboard_now();
                                     }

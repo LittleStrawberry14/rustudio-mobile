@@ -47,6 +47,8 @@ pub struct PropertiesState {
     /// True from the click that opens a text cell until `TextEdit` has focus
     /// and its full-selection range has been applied.
     select_all_pending: bool,
+    /// Frame number on which `editing` was opened (avoids closing on the opening click).
+    edit_open_frame: u64,
     /// The word a double-click selected, held until the button is released
     /// (egui would otherwise select on release and flash a caret on press).
     /// Quick presses counted toward double/triple click: frame, count, time, place.
@@ -473,6 +475,12 @@ impl Painter<'_> {
     }
 }
 
+impl PropertiesState {
+    pub fn editing_active(&self) -> bool {
+        self.editing.is_some()
+    }
+}
+
 impl Editor {
     pub(crate) fn properties_interacting(&self) -> bool {
         self.props.editing.is_some() || self.props.slider_drag.is_some()
@@ -483,12 +491,15 @@ impl Editor {
         let _p = rustudio_core::bench::scope("properties_build");
         // Studio: the filter field always, its shortcut in the hint; the
         // selection's class and name are in the panel's title.
-        ui.add(
+        let filter_resp = ui.add(
             egui::TextEdit::singleline(&mut self.props.filter)
                 .id(egui::Id::new(PROPS_FILTER_ID))
                 .hint_text(format!("Filter Properties ({})", crate::studio_ui::shortcut_label("Ctrl+Shift+P")))
                 .desired_width(f32::INFINITY),
         );
+        if filter_resp.clicked() || filter_resp.gained_focus() {
+            crate::android_bridge::show_keyboard_now();
+        }
         ui.add_space(2.0);
         self.props.drawn.clear();
         self.ui_rects.insert("props.panel", ui.max_rect());
@@ -503,6 +514,8 @@ impl Editor {
         if self.props.active_for != Some(first) {
             self.props.active_for = Some(first);
             self.props.active_row = None;
+            self.props.editing = None;
+            self.props.select_all_pending = false;
         }
         let can_collide = !matches!(self.game.doc.prop(first, "CanCollide"), Some(Variant::Bool(false)));
         let mut cats = self
@@ -635,7 +648,8 @@ impl Editor {
 
     /// The two-column cell frame of a row: (row rect, name right edge, value rect).
     fn cells(p: &mut Painter, key: &str) -> (Rect, Rect, egui::Response) {
-        let (r, resp) = p.row(key, ROW_H + 1.0);
+        let row_h = if rustudio_core::rustudio_settings::mobile_ui() { 28.0 } else { ROW_H };
+        let (r, resp) = p.row(key, row_h + 1.0);
         let painter = p.ui.painter();
         painter.line_segment([Pos2::new(r.min.x, r.max.y - 0.5), Pos2::new(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, BAND));
         let div = r.min.x + (r.width() * DIVIDER).round();
@@ -1942,6 +1956,8 @@ impl Editor {
         };
         if plus {
             self.props.editing = Some(("tag:new".into(), String::new()));
+            self.props.edit_open_frame = self.game.frame_no;
+            crate::android_bridge::show_keyboard_now();
         }
         if self.props.editing.as_ref().is_some_and(|(k, _)| k == "tag:new") {
             let (_, v, _) = Self::cells(p, "tag:new");
@@ -2279,6 +2295,7 @@ fn text_cell_on(
         if clicked && !ro {
             props.editing = Some((key.to_string(), shown.to_string()));
             props.select_all_pending = true;
+            props.edit_open_frame = frame_no;
             let mut st = egui::text_edit::TextEditState::default();
             st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(shown.chars().count()))));
             st.store(&ctx, eid);
@@ -2286,6 +2303,7 @@ fn text_cell_on(
             // (and `owns_ime_events(eid)`) is already true — egui 0.36
             // collapses any non-empty cursor selection when `!owns_ime_events`.
             ctx.memory_mut(|m| m.request_focus(eid));
+            crate::android_bridge::show_keyboard_now();
             props.drag = None;
             props.edit_layout = None;
             ctx.request_repaint();
@@ -2293,6 +2311,22 @@ fn text_cell_on(
         return None;
     }
     let mut text = props.editing.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+    let mobile = rustudio_core::rustudio_settings::mobile_ui();
+    let cell_hit = |q: Pos2| {
+        v.contains(q)
+            || props
+                .edit_layout
+                .as_ref()
+                .is_some_and(|l| l.0 == key && l.3.contains(q))
+    };
+    let clicked_outside = pressed && frame_no > props.edit_open_frame && pos.is_some_and(|q| !cell_hit(q));
+    if clicked_outside {
+        props.editing = None;
+        props.select_all_pending = false;
+        ctx.memory_mut(|m| m.surrender_focus(eid));
+        return Some(text);
+    }
+    let clicked_inside = pressed && pos.is_some_and(cell_hit);
     let n = text.chars().count();
     if props.select_all_pending {
         let mut st = egui::text_edit::TextEditState::load(&ctx, eid).unwrap_or_default();
@@ -2303,39 +2337,42 @@ fn text_cell_on(
         }
     }
     // Selection from the pointer, worked out against last frame's layout
-    // so this frame already paints it.
+    // so this frame already paints it. (Desktop only; mobile lets TextEdit
+    // handle touch caret/selection directly so keyboard & taps stay responsive.)
     let mut sel: Option<(usize, usize)> = None;
-    if let Some((_, galley, gpos, rect)) = props.edit_layout.clone().filter(|l| l.0 == key) {
-        let char_at = |q: Pos2| usize::from(galley.cursor_from_pos(q - gpos).index).min(n);
-        match (pos, props.drag) {
-            (Some(q), _) if pressed && rect.contains(q) => {
-                let c = char_at(q);
-                let (a, b) = match props.press_count {
-                    1 if shift => {
-                        let anchor = egui::text_edit::TextEditState::load(&ctx, eid)
-                            .and_then(|s| s.cursor.char_range())
-                            .map_or(c, |r| usize::from(r.secondary.index));
-                        (anchor, c)
-                    }
-                    1 => (c, c),
-                    2 => word_bounds(&text, c),
-                    _ => (0, n),
-                };
-                props.drag = Some((props.press_count, a, b));
-                sel = Some((a, b));
+    if !mobile {
+        if let Some((_, galley, gpos, rect)) = props.edit_layout.clone().filter(|l| l.0 == key) {
+            let char_at = |q: Pos2| usize::from(galley.cursor_from_pos(q - gpos).index).min(n);
+            match (pos, props.drag) {
+                (Some(q), _) if pressed && rect.contains(q) => {
+                    let c = char_at(q);
+                    let (a, b) = match props.press_count {
+                        1 if shift => {
+                            let anchor = egui::text_edit::TextEditState::load(&ctx, eid)
+                                .and_then(|s| s.cursor.char_range())
+                                .map_or(c, |r| usize::from(r.secondary.index));
+                            (anchor, c)
+                        }
+                        1 => (c, c),
+                        2 => word_bounds(&text, c),
+                        _ => (0, n),
+                    };
+                    props.drag = Some((props.press_count, a, b));
+                    sel = Some((a, b));
+                }
+                (Some(q), Some((mode, a, b))) if down && !pressed => {
+                    let c = char_at(q);
+                    sel = Some(match mode {
+                        1 => (a, c),
+                        2 => {
+                            let (wa, wb) = word_bounds(&text, c);
+                            if wa < a { (b, wa) } else { (a, wb.max(b)) }
+                        }
+                        _ => (0, n),
+                    });
+                }
+                _ => {}
             }
-            (Some(q), Some((mode, a, b))) if down && !pressed => {
-                let c = char_at(q);
-                sel = Some(match mode {
-                    1 => (a, c),
-                    2 => {
-                        let (wa, wb) = word_bounds(&text, c);
-                        if wa < a { (b, wa) } else { (a, wb.max(b)) }
-                    }
-                    _ => (0, n),
-                });
-            }
-            _ => {}
         }
     }
     if !down {
@@ -2353,17 +2390,25 @@ fn text_cell_on(
         })
         .inner;
     let resp = out.response.response.clone();
-    // Sits over the edit box so egui's own click handling never runs.
-    p.ui.interact(resp.rect, eid.with("mouse"), egui::Sense::CLICK | egui::Sense::DRAG).on_hover_cursor(egui::CursorIcon::Text);
+    if !mobile {
+        // Sits over the edit box so egui's own click handling never runs on desktop.
+        p.ui.interact(resp.rect, eid.with("mouse"), egui::Sense::CLICK | egui::Sense::DRAG).on_hover_cursor(egui::CursorIcon::Text);
+    } else if clicked_inside || resp.clicked() {
+        crate::android_bridge::show_keyboard_now();
+    }
     props.edit_layout = Some((key.to_string(), out.galley.clone(), out.galley_pos, resp.rect));
-    resp.request_focus();
+    let keep_focus = frame_no <= props.edit_open_frame + 1 || props.select_all_pending || clicked_inside;
+    if keep_focus {
+        resp.request_focus();
+    }
     let (enter, esc) = p.ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
     if esc {
         props.editing = None;
         props.select_all_pending = false;
+        ctx.memory_mut(|m| m.surrender_focus(eid));
         return None;
     }
-    if enter || resp.lost_focus() {
+    if enter || (!keep_focus && resp.lost_focus()) {
         props.editing = None;
         props.select_all_pending = false;
         return Some(text);

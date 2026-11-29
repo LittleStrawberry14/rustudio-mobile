@@ -126,6 +126,10 @@ pub fn ime_height_dp(ppp: f32) -> f32 {
     (IME_HEIGHT_PX.load(Ordering::Relaxed) as f32) / ppp.max(0.5)
 }
 
+pub fn is_ime_visible() -> bool {
+    IME_HEIGHT_PX.load(Ordering::Relaxed) > 40
+}
+
 pub fn set_safe_insets_px(left: i32, top: i32, right: i32, bottom: i32) {
     if let Ok(mut s) = SAFE_INSETS_PX.lock() {
         *s = [left.max(0), top.max(0), right.max(0), bottom.max(0)];

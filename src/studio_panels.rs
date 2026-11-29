@@ -243,9 +243,35 @@ impl Editor {
         };
         let mut chosen: Option<String> = None;
         let mut close = false;
+        let screen = ctx.content_rect();
+        let mobile = rustudio_core::rustudio_settings::mobile_ui();
+        let ime_h = crate::android_bridge::ime_height_dp(ctx.pixels_per_point());
+        let insets = crate::android_bridge::safe_insets_dp(ctx.pixels_per_point());
+        let top_min = screen.min.y + insets[1].max(6.0);
+        let avail_bottom = (screen.max.y - ime_h - insets[3].max(6.0)).max(top_min + 140.0);
+        let pop_w = 256.0;
+        let max_list_h = if mobile {
+            (avail_bottom - top_min - 56.0).clamp(110.0, 360.0)
+        } else {
+            400.0
+        };
+        let pos = if mobile {
+            let est_h = max_list_h + 44.0;
+            let px = pop.at.x.clamp(
+                screen.min.x + insets[0].max(6.0),
+                (screen.max.x - insets[2].max(6.0) - pop_w).max(screen.min.x + 6.0),
+            );
+            let py = pop
+                .at
+                .y
+                .clamp(top_min, (avail_bottom - est_h).max(top_min));
+            egui::pos2(px, py)
+        } else {
+            pop.at
+        };
         let area = egui::Area::new(egui::Id::new("insert_object_popup"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pop.at)
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pos)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).fill(theme::PANEL_DARK).show(ui, |ui| {
                     ui.set_width(240.0);
@@ -257,6 +283,9 @@ impl Editor {
                     self.ui_rects.insert("insert.search", r.rect);
                     if pop.opened_frame + 1 >= self.game.frame_no {
                         r.request_focus();
+                        crate::android_bridge::show_keyboard_now();
+                    } else if r.clicked() || r.gained_focus() {
+                        crate::android_bridge::show_keyboard_now();
                     }
                     let q = pop.query.to_lowercase();
                     let meta = class_meta();
@@ -280,7 +309,7 @@ impl Editor {
                     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         chosen = classes.first().map(|s| s.to_string());
                     }
-                    egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(max_list_h).show(ui, |ui| {
                         let mut last = String::new();
                         for c in classes.iter().take(400) {
                             if q.is_empty() {

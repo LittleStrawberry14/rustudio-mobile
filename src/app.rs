@@ -2491,9 +2491,16 @@ impl RustudioApp {
             rustudio_engine::runtime::domains::media::trim_pcm_cache();
             rustudio_core::heap::trim();
         }
-        crate::android_bridge::sync_keyboard(
-            ctx.egui_wants_keyboard_input() || ed.explorer.renaming.is_some(),
-        );
+        let wants_kbd = ctx.egui_wants_keyboard_input()
+            || ed.explorer.renaming.is_some()
+            || ed.props.editing_active();
+        crate::android_bridge::sync_keyboard(wants_kbd);
+        if wants_kbd
+            && ctx.input(|i| i.pointer.primary_released())
+            && !crate::android_bridge::is_ime_visible()
+        {
+            crate::android_bridge::show_keyboard_now();
+        }
         if let crate::update::Action::Restart = self.updater.show(&ctx) {
             ed.request(PendingAction::Restart);
         }
