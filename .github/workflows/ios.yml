@@ -1,0 +1,139 @@
+name: iOS
+
+# iOS port of rustudio-mobile: type-check the app for
+# aarch64-apple-ios, then build the release binary and package an
+# unsigned IPA for SideStore (bundle id
+# cyou.lilberry.rustudio-mobile, min iOS 17, no-JIT by default).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-port]
+    paths-ignore: ['**.md', 'docs/**']
+
+permissions:
+  contents: read
+
+jobs:
+  check-ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-apple-ios-mobile
+      - name: cargo check for iOS
+        run: |
+          set -o pipefail
+          cargo check -p rustudio --target aarch64-apple-ios --locked 2>&1 | tee ios-check.log
+      - name: Upload check log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-check-log
+          path: ios-check.log
+      - name: cargo build release binary for iOS
+        run: |
+          set -o pipefail
+          cargo build --release -p rustudio --target aarch64-apple-ios --locked 2>&1 | tee ios-build.log
+      - name: Package unsigned IPA
+        run: |
+          set -e
+          rm -rf Payload
+          mkdir -p Payload/RustudioMobile.app
+          cp target/aarch64-apple-ios/release/rustudio Payload/RustudioMobile.app/rustudio
+          cp assets/icons/rustudio-1024.png Payload/RustudioMobile.app/AppIcon1024.png
+          cat > Payload/RustudioMobile.app/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key>
+            <string>rustudio</string>
+            <key>CFBundleIdentifier</key>
+            <string>cyou.lilberry.rustudio-mobile</string>
+            <key>CFBundleName</key>
+            <string>Rustudio Mobile</string>
+            <key>CFBundleDisplayName</key>
+            <string>Rustudio Mobile</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>0.0.17</string>
+            <key>CFBundleVersion</key>
+            <string>1</string>
+            <key>MinimumOSVersion</key>
+            <string>17.0</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>UIDeviceFamily</key>
+            <array>
+              <integer>1</integer>
+              <integer>2</integer>
+            </array>
+            <key>UILaunchStoryboardName</key>
+            <string>LaunchScreen</string>
+            <key>UIStatusBarHidden</key>
+            <true/>
+            <key>UIViewControllerBasedStatusBarAppearance</key>
+            <false/>
+            <key>UIRequiresFullScreen</key>
+            <false/>
+            <key>CFBundleIcons</key>
+            <dict>
+              <key>CFBundlePrimaryIcon</key>
+              <dict>
+                <key>CFBundleIconFiles</key>
+                <array>
+                  <string>AppIcon1024</string>
+                </array>
+                <key>CFBundleIconName</key>
+                <string>AppIcon1024</string>
+              </dict>
+            </dict>
+            <key>CFBundleIcons~ipad</key>
+            <dict>
+              <key>CFBundlePrimaryIcon</key>
+              <dict>
+                <key>CFBundleIconFiles</key>
+                <array>
+                  <string>AppIcon1024</string>
+                </array>
+                <key>CFBundleIconName</key>
+                <string>AppIcon1024</string>
+              </dict>
+            </dict>
+            <key>UIFileSharingEnabled</key>
+            <true/>
+            <key>LSSupportsOpeningDocumentsInPlace</key>
+            <true/>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>UISupportedInterfaceOrientations~ipad</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationPortraitUpsideDown</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+          </dict>
+          </plist>
+          PLIST
+          ibtool --compile Payload/RustudioMobile.app/LaunchScreen.storyboardc packaging/LaunchScreen.storyboard
+          zip -qry rustudio-mobile-unsigned.ipa Payload
+          ls -lh rustudio-mobile-unsigned.ipa
+      - name: Upload build log and IPA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustudio-mobile-ios-build
+          path: |
+            ios-build.log
+            rustudio-mobile-unsigned.ipa
