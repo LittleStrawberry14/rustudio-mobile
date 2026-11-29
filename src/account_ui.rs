@@ -235,9 +235,9 @@ impl Editor {
                                                     .clicked()
                                                 {
                                                     crate::android_bridge::clipboard_set(c);
-                                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                                    crate::android_bridge::open_url(
                                                         rustudio_account::quick_login::CONFIRM_URL,
-                                                    ));
+                                                    );
                                                 }
                                             });
                                         } else if ui.link(RichText::new("Open the page again").size(11.5)).clicked() {

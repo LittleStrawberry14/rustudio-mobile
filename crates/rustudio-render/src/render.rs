@@ -2347,6 +2347,7 @@ struct ViewportPipelines {
     cutout: wgpu::RenderPipeline,
     cutout_two_sided: wgpu::RenderPipeline,
     opaque_low: Option<[[wgpu::RenderPipeline; 2]; 2]>,
+    transparent_low: Option<[[wgpu::RenderPipeline; 2]; 2]>,
     /// fs_part specialised (shader.wgsl SPEC_*) for runs of untextured,
     /// non-glass/water/ForceField parts in a frame without a debug view:
     /// [cull back, two-sided].
@@ -2650,6 +2651,16 @@ impl ViewportPipelines {
             overlay: make("parts-overlay-enc", "vs_part", "fs_part_enc", &parts, T::TriangleList, None, false, C::GreaterEqual, pm),
         };
         let see = SeeThrough::new(device, &shader, &bgl, ms);
+        let transparent_low = (samples == 1 && see.linear).then(|| {
+            ["fs_part_transparent_low", "fs_part_transparent_shadowed"].map(|entry| {
+                [Some(wgpu::Face::Back), None].map(|cull| make(
+                    entry, "vs_part_opaque_low", entry,
+                    &[Some(vertex_layout.clone()), Some(instance_layout.clone())],
+                    T::TriangleList, cull, false, C::GreaterEqual,
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                ))
+            })
+        });
         let water = crate::water::WaterPass::new(
             device,
             queue,
@@ -2822,6 +2833,7 @@ impl ViewportPipelines {
             cutout,
             cutout_two_sided,
             opaque_low,
+            transparent_low,
             opaque_plain,
             plain_spec: Default::default(),
             plain_src: (spec_base.clone(), part_layout.clone(), ms),
@@ -6546,10 +6558,24 @@ impl Renderer {
                 || !overlay_runs.is_empty()
                 || static_ranges.iter().any(|r| r.0 == Pass::Decal));
         let pipes = if encoded { &viewport.see_pipes } else { &linear_pipes };
+        let low_detail = frame.globals.perf[0] < 1.5;
+        let low_shadowed = usize::from(
+            frame.quality.map_or_else(
+                || frame.globals.bloom[2] > 0.5,
+                |profile| profile.shadow_tile_divisor() != 0,
+            ),
+        );
+        let low_transparent = (!encoded && low_detail)
+            .then_some(viewport.transparent_low.as_ref())
+            .flatten();
         let surface_decals = |pass: &mut wgpu::RenderPass, calls: &mut usize| {
             if !surface_decal_runs.is_empty() {
                 unbind();
-                pass.set_pipeline(&pipes.transparent);
+                pass.set_pipeline(
+                    low_transparent
+                        .map(|p| &p[low_shadowed][1])
+                        .unwrap_or(&pipes.transparent),
+                );
                 pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                 for r in &surface_decal_runs {
                     draw_scene_dynamic(pass, r.0, r.1..r.2, calls);
@@ -6589,7 +6615,10 @@ impl Renderer {
         let see_through = |pass: &mut wgpu::RenderPass, calls: &mut usize| {
             unbind();
             pass.set_bind_group(2, &target.glass_bg, &[]);
-            pass.set_pipeline(&pipes.transparent);
+            let decal_pipe = low_transparent
+                .map(|p| &p[low_shadowed][1])
+                .unwrap_or(&pipes.transparent);
+            pass.set_pipeline(decal_pipe);
             pass.set_vertex_buffer(1, self.static_buf.slice(..));
             for r in static_ranges.iter().filter(|r| r.0 == Pass::Decal) {
                 draw(pass, r.1, r.2..r.3, r.4, calls);
@@ -6599,13 +6628,21 @@ impl Renderer {
                 draw_scene_dynamic(pass, r.0, r.1..r.2, calls);
             }
             for r in &blend_runs {
-                pass.set_pipeline(if r.1 < glass_end {
-                    if self.culls_back(r.0 .0) { &pipes.glass_culled } else { &pipes.glass }
-                } else if self.culls_back(r.0 .0) {
+                let culls_back = self.culls_back(r.0 .0);
+                let pipe = if r.1 < glass_end {
+                    if culls_back { &pipes.glass_culled } else { &pipes.glass }
+                } else if let Some(tp) = low_transparent.filter(|_| {
+                    raw[r.1 as usize..r.2 as usize]
+                        .iter()
+                        .all(|part| (part.extra[0] as u32 & 7) < 3)
+                }) {
+                    &tp[low_shadowed][usize::from(!culls_back)]
+                } else if culls_back {
                     &pipes.transparent_culled
                 } else {
                     &pipes.transparent
-                });
+                };
+                pass.set_pipeline(pipe);
                 draw_scene_dynamic(pass, r.0, r.1..r.2, calls);
             }
             if !overlay_runs.is_empty() {
@@ -6729,18 +6766,18 @@ impl Renderer {
 
             // Loaded meshes are two-sided unless mesh_cull_slot culls them
             // (file meshes, unless a MeshPart is DoubleSided: as Studio).
-            let low_opaque = frame.quality.filter(|profile| profile.detail() < 2.0)
-                .zip(viewport.opaque_low.as_ref());
+            let low_opaque = low_detail
+                .then_some(viewport.opaque_low.as_ref())
+                .flatten();
             static NO_PLAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let no_debug_view = viewport.opaque_plain.is_some() && frame.globals.sky_rot[2] <= 0.5 && !*NO_PLAIN.get_or_init(|| std::env::var_os("RUSTUDIO_NO_PLAIN_PIPELINE").is_some());
             let plain_spec = if no_debug_view { viewport.plain_for(device, spec_mask(&globals)) } else { None };
             let opaque_pipe = |key: (usize, usize), instances: &[InstanceRaw]| {
                 let culls_back = self.culls_back(key.0);
-                if let Some((profile, pipes)) = low_opaque.filter(|_| {
+                if let Some(pipes) = low_opaque.filter(|_| {
                     instances.iter().all(|part| (part.extra[0] as u32 & 7) < 3)
                 }) {
-                    let shadowed = usize::from(profile.shadow_tile_divisor() != 0);
-                    return &pipes[shadowed][usize::from(!culls_back)];
+                    return &pipes[low_shadowed][usize::from(!culls_back)];
                 }
                 // (texture mode 0 and no glass, water or ForceField kind:
                 // the paths opaque_plain leaves out)

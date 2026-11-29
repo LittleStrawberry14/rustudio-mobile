@@ -1310,9 +1310,112 @@ fn shade_opaque_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
     let highlight = lamp * (0.1 * in.mscale.w * shadow * sun_cover());
     var color = select(base * light + highlight, base * base * NEON_GLOW, kind > 0.5 && kind < 1.5);
     if (g.fog.z > 0.5) {
-        color = mix(color, fog_rgb_at(in.world), fog_amount(length(in.world - g.cam_pos.xyz)));
+        let rel = in.world - g.cam_pos.xyz;
+        let f = fog_amount(length(rel));
+        if (f > 0.002) {
+            let fcol = select(fog_rgb(), atmos_haze(normalize(rel)), g.fog.z > 2.5);
+            color = mix(color, fcol, f);
+        }
     }
     return vec4<f32>(color, 1.0);
+}
+
+// Low-register transparent & decal shader for low/medium mobile quality:
+// avoids compiling the full 520-line desktop uber-shader (part_shade) for
+// decals/textures (such as Baseplate's tiled grid) and ordinary transparent parts.
+fn shade_transparent_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
+    if (g.perf.y > 0.5) { return vec4<f32>(0.02, 0.03, 0.02, 1.0); }
+    let code = u32(in.extra.x + 0.5);
+    let kind = f32(code & 7u);
+    let layer = i32(code >> 4u) - 1;
+    let mode = u32(in.extra.w + 0.5);
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
+    let mat_dx = dpdx(in.emissive.xy);
+    let mat_dy = dpdy(in.emissive.xy);
+    let local_dx = dpdx(in.local);
+    let local_dy = dpdy(in.local);
+    let vertex_tint = sq(in.vtint.rgb);
+    var base = in.color.rgb * vertex_tint;
+    var alpha = in.color.a;
+    let translucent = alpha < 0.999;
+    if (translucent) {
+        alpha = alpha * in.vtint.a;
+    }
+    if (mode != 0u) {
+        let decal_clamp = mode == 2u
+            && abs(in.mscale.x - 1.0) < 1e-4
+            && abs(in.mscale.y - 1.0) < 1e-4
+            && abs(in.mscale.z) < 1e-4;
+        let edge_px = 0.5 / vec2<f32>(textureDimensions(tex));
+        let suv = select(in.uv, clamp(in.uv, edge_px, vec2<f32>(1.0) - edge_px), decal_clamp);
+        let sample = textureSampleGrad(tex, tex_sampler, suv, uv_dx, uv_dy);
+        let raw = select(
+            1.055 * pow(max(sample.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+            12.92 * sample.rgb,
+            sample.rgb <= vec3<f32>(0.0031308),
+        );
+        let squared = raw * raw;
+        if (mode == 2u) {
+            base = squared * base;
+            alpha = alpha * sample.a;
+        } else if (mode == 4u) {
+            let surface = in.tint.w > 0.5;
+            let sa_raw = raw * in.tint.rgb * sqrt(max(in.emissive_albedo, 0.0));
+            base = select(squared * in.emissive_albedo * vertex_tint, sa_raw * sa_raw, surface);
+            alpha = in.color.a * in.vtint.a * sample.a;
+        } else if (mode == 1u && in.tint.w > 0.5) {
+            let under = sqrt(max(in.color.rgb, vec3<f32>(0.0))) * in.vtint.rgb;
+            base = sq(mix(under, raw * in.tint.rgb * sqrt(max(in.emissive_albedo, 0.0)), sample.a));
+        } else if (mode == 1u) {
+            base = mix(base, squared * in.emissive_albedo * vertex_tint, sample.a);
+        } else if (mode == 5u) {
+            base *= squared;
+            if (translucent) { alpha = alpha * sample.a; }
+        } else if (mode == 6u) {
+            base = sq(raw * mix(vec3<f32>(1.0), in.tint.rgb, sample.a)) * max(in.emissive_albedo, 0.0);
+        } else {
+            base = squared * in.emissive_albedo * vertex_tint;
+            if (translucent) { alpha = alpha * sample.a; }
+        }
+    } else if (layer >= 0 && u32(layer) < MAT_PARAM_LAYERS) {
+        let kind_params = mat_params[5u * u32(layer) + 1u];
+        let tiling = mat_params[5u * u32(layer)].w;
+        let a = textureSampleGrad(mat_albedo, low_material_sampler,
+            in.emissive.xy * tiling, layer, mat_dx * tiling, mat_dy * tiling);
+        let shader_type = u32(kind_params.z + 0.5);
+        let tint = select(1.0, a.a, kind_params.w > 0.5 && shader_type != 10u && shader_type != 11u);
+        base = sq(mix(vec3<f32>(1.0), sqrt(max(base, vec3<f32>(0.0))), vec3<f32>(tint)) * a.rgb);
+    }
+    let packed = u32(in.extra.y + 0.5);
+    let faces = (packed >> 1u) & 0x3FFFFu;
+    if (faces != 0u) {
+        base *= surface_shade(faces, in.objn, in.local, in.half, local_dx, local_dy);
+    }
+    let n = normalize(in.normal);
+    let grid = light_grid_channels(in.world, n);
+    let ndl = max(in.emissive.z, 0.0);
+    let back_light = max(-in.emissive.z, 0.0);
+    var shadow = grid.y;
+    if (use_shadow_map && (ndl > 0.0 || back_light > 0.0) && g.bloom.z > 0.5) {
+        let mapped = sun_shadow_map(in.world);
+        shadow = select(shadow, mapped, mapped >= 0.0);
+    }
+    let lamp = g.sun_color.rgb * g.sun_dir.w;
+    let direct = lamp * ndl + g.lamp1.rgb * back_light;
+    let light = g.low_ambient.rgb + g.low_outdoor.rgb * grid.x * sky_gain()
+        + local_grid_light(in.world, n) + direct * shadow * sun_cover();
+    let highlight = select(lamp * (0.1 * in.mscale.w * shadow * sun_cover()), vec3<f32>(0.0), mode == 2u);
+    var color = select(base * light + highlight, base * base * NEON_GLOW, kind > 0.5 && kind < 1.5);
+    if (g.fog.z > 0.5) {
+        let rel = in.world - g.cam_pos.xyz;
+        let f = fog_amount(length(rel));
+        if (f > 0.002) {
+            let fcol = select(fog_rgb(), atmos_haze(normalize(rel)), g.fog.z > 2.5);
+            color = mix(color, fcol, f);
+        }
+    }
+    return vec4<f32>(color * alpha, alpha);
 }
 
 @fragment
@@ -1323,6 +1426,16 @@ fn fs_part_opaque_low(in: PartOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_part_opaque_shadowed(in: PartOut) -> @location(0) vec4<f32> {
     return shade_opaque_low(in, true);
+}
+
+@fragment
+fn fs_part_transparent_low(in: PartOut) -> @location(0) vec4<f32> {
+    return shade_transparent_low(in, false);
+}
+
+@fragment
+fn fs_part_transparent_shadowed(in: PartOut) -> @location(0) vec4<f32> {
+    return shade_transparent_low(in, true);
 }
 
 // Specialisations of part_shade (render.rs spec_source substitutes these
