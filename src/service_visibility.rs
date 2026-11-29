@@ -190,13 +190,34 @@ pub fn studio_superclass(class: &str) -> Option<String> {
         .and_then(|c| c.superclass.as_ref().map(|s| s.to_string()))
 }
 
+/// Fallback ReflectionMetadata for Studio's default Explorer services while
+/// Studio's content pack (including ReflectionMetadata.xml) is still downloading.
+fn fallback_meta(class: &str) -> Option<Meta> {
+    let m = |o: i32, v: Option<i32>| Some(Meta { explorer_order: Some(o), service_visibility: v });
+    match class {
+        "Workspace" => m(5, None),
+        "Players" => m(20, None),
+        "Lighting" | "MaterialService" | "ReplicatedFirst" | "ReplicatedStorage"
+        | "ServerScriptService" | "ServerStorage" | "StarterGui" | "StarterPack"
+        | "StarterPlayer" => m(30, None),
+        "Teams" => m(140, None),
+        "SoundService" => m(500, None),
+        "TextChatService" => m(511, None),
+        "Chat" => m(510, Some(2)),
+        "VoiceChatService" => m(520, Some(2)),
+        "LocalizationService" => m(530, Some(2)),
+        "TestService" | "VRService" => m(1000, Some(2)),
+        _ => None,
+    }
+}
+
 /// The DataModel children Studio's Explorer lists (any order).
 pub fn listed_root_children(doc: &Document, prefs: Prefs) -> Vec<Ref> {
     let lists = PlaceLists::of(doc);
     let root = doc.dom.root();
-    // Without Studio's ReflectionMetadata (content not installed yet, or
-    // RUSTUDIO_NO_STUDIO_FETCH) step 4 would hide every service: list all but
-    // the ones Studio forces off, plus StudioService.
+    // Without Studio's ReflectionMetadata (content still downloading, or
+    // RUSTUDIO_NO_STUDIO_FETCH), use Studio's built-in default service list so
+    // Explorer never dumps dozens of hidden internal services.
     let have_meta = !crate::studio_panels::class_meta().is_empty();
     root.children()
         .iter()
@@ -205,9 +226,7 @@ pub fn listed_root_children(doc: &Document, prefs: Prefs) -> Vec<Ref> {
             if have_meta {
                 return visible(i.class.as_str(), !i.children().is_empty(), &lists, prefs, &studio_meta, &studio_superclass);
             }
-            let c = i.class.as_str();
-            visible(c, !i.children().is_empty(), &lists, prefs, &|_| Some(Meta { explorer_order: Some(0), service_visibility: None }), &|_| None)
-                && (prefs.show_hidden || c != "StudioService")
+            visible(i.class.as_str(), !i.children().is_empty(), &lists, prefs, &fallback_meta, &|_| None)
         })
         .map(|i| i.referent())
         .collect()

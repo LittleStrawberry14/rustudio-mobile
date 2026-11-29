@@ -3892,4 +3892,37 @@ impl Editor {
                     });
             });
     }
+
+    /// Non-intrusive bottom pill shown while first-launch Roblox Studio content
+    /// (fonts, ViewCube, default character & player scripts) is downloading.
+    pub(crate) fn draw_studio_content_banner(&self, ctx: &egui::Context) {
+        let Some(status) = rustudio_core::studio_content::progress_text() else {
+            return;
+        };
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        let insets = android_bridge::safe_insets_dp(ctx.pixels_per_point());
+        let bottom_offset = insets[3].max(8.0) + if self.start.visible { 44.0 } else { 54.0 };
+        egui::Area::new(egui::Id::new("studio_content_download_pill"))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -bottom_offset))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(20, 23, 30, 224))
+                    .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 150, 210, 90)))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            ui.add(egui::Spinner::new().size(13.0).color(theme::ACCENT));
+                            ui.label(
+                                RichText::new(status)
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(228, 234, 246)),
+                            );
+                        });
+                    });
+            });
+    }
 }

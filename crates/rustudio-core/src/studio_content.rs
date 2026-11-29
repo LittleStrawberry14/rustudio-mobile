@@ -65,6 +65,24 @@ pub fn installed() -> Option<PathBuf> {
 }
 
 static MESSAGES: Mutex<Vec<(bool, String)>> = Mutex::new(Vec::new());
+static INSTALL_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PROGRESS: Mutex<Option<String>> = Mutex::new(None);
+
+/// Incremented whenever background Studio content installation or upgrade finishes.
+pub fn install_generation() -> u64 {
+    INSTALL_GEN.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Live status text while the first-launch Studio content pack is downloading.
+pub fn progress_text() -> Option<String> {
+    PROGRESS.lock().ok().and_then(|g| g.clone())
+}
+
+fn set_progress(text: Option<String>) {
+    if let Ok(mut g) = PROGRESS.lock() {
+        *g = text;
+    }
+}
 
 /// Messages for Output from the background download: (is_error, text).
 pub fn take_messages() -> Vec<(bool, String)> {
@@ -109,6 +127,7 @@ pub fn spawn_background_install_if_missing() {
                                 post(true, format!("Couldn't download Studio's UI textures: {e}"));
                             }
                         }
+                        INSTALL_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
                     });
                 }
             }
@@ -117,16 +136,23 @@ pub fn spawn_background_install_if_missing() {
     }
     let _ = std::thread::Builder::new().name("studio-content".into()).spawn(|| {
         eprintln!("[studio-content] starting background download from Roblox CDN");
+        set_progress(Some("Downloading Studio assets…".into()));
         post(false, "No Roblox Studio install found: downloading Studio's built-in content (default character, player scripts, fonts, textures, sounds; about 60 MB) from Roblox's CDN…".into());
-        match install(&|step| eprintln!("[studio-content] {step}")) {
+        match install(&|step| {
+            eprintln!("[studio-content] {step}");
+            set_progress(Some(format!("Downloading Studio assets: {step}")));
+        }) {
             Ok(v) => {
+                set_progress(None);
+                INSTALL_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
                 eprintln!("[studio-content] installed {v} in {}", install_dir().display());
                 post(false, format!(
-                    "Studio content {v} installed in {}. Play now uses Roblox's default character and player scripts; restart rustudio to use Studio's fonts everywhere.",
+                    "Studio content {v} installed in {}. Built-in fonts, ViewCube, character and player scripts are now active.",
                     install_dir().display()
                 ));
             }
             Err(e) => {
+                set_progress(None);
                 eprintln!("[studio-content] error: {e}");
                 post(true, format!(
                     "Couldn't download Studio's built-in content: {e}. Run `rustudio --install-studio-content` to retry, or point RUSTUDIO_STUDIO_DIR at a Studio install."

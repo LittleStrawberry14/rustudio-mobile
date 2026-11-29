@@ -68,17 +68,23 @@ impl SliderSpec {
 /// read from Studio's ReflectionMetadata.xml at run time.
 pub fn ranges() -> &'static HashMap<(String, String), SliderSpec> {
     static M: OnceLock<HashMap<(String, String), SliderSpec>> = OnceLock::new();
-    M.get_or_init(|| {
-        let mut out = HashMap::new();
-        let Some(dir) = rustudio_core::default_scripts::studio_dir() else {
-            return out;
-        };
-        let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) else {
-            return out;
-        };
-        parse(&text, &mut out);
-        out
-    })
+    static EMPTY: std::sync::LazyLock<HashMap<(String, String), SliderSpec>> =
+        std::sync::LazyLock::new(HashMap::new);
+    if let Some(m) = M.get() {
+        return m;
+    }
+    let Some(dir) = rustudio_core::default_scripts::studio_dir() else {
+        return &EMPTY;
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) else {
+        return &EMPTY;
+    };
+    let mut out = HashMap::new();
+    parse(&text, &mut out);
+    if out.is_empty() {
+        return &EMPTY;
+    }
+    M.get_or_init(|| out)
 }
 
 fn parse(text: &str, out: &mut HashMap<(String, String), SliderSpec>) {

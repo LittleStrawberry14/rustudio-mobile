@@ -1747,8 +1747,8 @@ fn face_file(
     let mut g = FAMILIES.lock().ok()?;
     let map = g.get_or_insert_with(HashMap::new);
     if !map.contains_key(family) {
-        let faces = match store.content(family, None) {
-            Fetch::Ready(b) => serde_json::from_slice::<serde_json::Value>(&b)
+        if let Fetch::Ready(b) = store.content(family, None) {
+            let faces = serde_json::from_slice::<serde_json::Value>(&b)
                 .ok()
                 .and_then(|j| {
                     Some(
@@ -1764,11 +1764,12 @@ fn face_file(
                             })
                             .collect::<Vec<_>>(),
                     )
-                }),
-            _ => None,
+                })
+                .unwrap_or_default();
+            map.insert(family.to_string(), faces);
+        } else {
+            return None;
         }
-        .unwrap_or_default();
-        map.insert(family.to_string(), faces);
     }
     let available = |id: &str| -> bool {
         if failed.contains(id) {
@@ -1801,9 +1802,25 @@ fn face_file(
 /// Khmer, Myanmar, Sinhala, Thai), Studio's PlatformContent NotoSansCJKjp
 /// (Chinese/Japanese/Korean), then system symbol fonts as a last resort.
 pub(crate) fn fallback_fonts() -> &'static [&'static [u8]] {
-    static FONTS: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
-    FONTS.get_or_init(|| {
-        let content = rustudio_core::assets::content_dir().join("fonts");
+    static STUDIO_FONTS: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
+    static SYSTEM_FONTS: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
+    if let Some(f) = STUDIO_FONTS.get() {
+        return f;
+    }
+    let content = rustudio_core::assets::content_dir().join("fonts");
+    // Before first-launch Studio content finishes downloading, avoid locking an
+    // empty/system-only list into STUDIO_FONTS so hot-reloading Studio fonts
+    // picks up BuilderSans, SourceSansPro, emoji and CJK immediately.
+    if !content.join("BuilderSans-Regular.otf").is_file() {
+        return SYSTEM_FONTS.get_or_init(|| {
+            rustudio_core::platform::fallback_font_files()
+                .iter()
+                .filter_map(|p| std::fs::read(p).ok())
+                .map(|b| &*Box::leak(b.into_boxed_slice()))
+                .collect()
+        });
+    }
+    STUDIO_FONTS.get_or_init(|| {
         let mut files: Vec<std::path::PathBuf> = [
             "BuilderSans-Regular.otf",
             "SourceSansPro-Regular.ttf",
@@ -1872,6 +1889,16 @@ impl Gui {
             self.faces.insert(key, (p, std::time::Instant::now()));
         }
         found
+    }
+
+    /// Drops cached font lookups so game GUIs immediately re-load Studio's
+    /// fonts after background Studio content installation finishes.
+    pub fn reset_fonts(&mut self) {
+        self.fonts.clear();
+        self.fonts_failed.clear();
+        self.faces.clear();
+        self.faces_preloaded = None;
+        self.no_cache = Some("studio content installed");
     }
 
     /// Adds every face the document's text objects name, once per

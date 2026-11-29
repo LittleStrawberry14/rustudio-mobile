@@ -28,85 +28,123 @@ pub struct ClassMeta {
 /// Studio's ReflectionMetadata.xml, by class (empty when not found).
 pub fn class_meta() -> &'static HashMap<String, ClassMeta> {
     static M: OnceLock<HashMap<String, ClassMeta>> = OnceLock::new();
-    M.get_or_init(|| {
-        let mut out = HashMap::new();
-        let Some(dir) = rustudio_core::default_scripts::studio_dir() else {
-            return out;
+    static EMPTY: std::sync::LazyLock<HashMap<String, ClassMeta>> = std::sync::LazyLock::new(HashMap::new);
+    if let Some(m) = M.get() {
+        return m;
+    }
+    let Some(dir) = rustudio_core::default_scripts::studio_dir() else {
+        return &EMPTY;
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) else {
+        return &EMPTY;
+    };
+    let mut out = HashMap::new();
+    let field = |chunk: &str, name: &str| -> Option<String> {
+        let key = format!("<string name=\"{name}\">");
+        let i = chunk.find(&key)? + key.len();
+        let j = chunk[i..].find("</string>")? + i;
+        Some(chunk[i..j].to_string())
+    };
+    let field_tok = |chunk: &str, name: &str| -> Option<String> {
+        let key = format!("<token name=\"{name}\">");
+        let i = chunk.find(&key)? + key.len();
+        let j = chunk[i..].find("</token>")? + i;
+        Some(chunk[i..j].to_string())
+    };
+    for chunk in text.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
+        let head = chunk.split("</Properties>").next().unwrap_or("");
+        let Some(name) = field(head, "Name") else {
+            continue;
         };
-        let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) else {
-            return out;
-        };
-        let field = |chunk: &str, name: &str| -> Option<String> {
-            let key = format!("<string name=\"{name}\">");
-            let i = chunk.find(&key)? + key.len();
-            let j = chunk[i..].find("</string>")? + i;
-            Some(chunk[i..j].to_string())
-        };
-        let field_tok = |chunk: &str, name: &str| -> Option<String> {
-            let key = format!("<token name=\"{name}\">");
-            let i = chunk.find(&key)? + key.len();
-            let j = chunk[i..].find("</token>")? + i;
-            Some(chunk[i..j].to_string())
-        };
-        for chunk in text.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
-            let head = chunk.split("</Properties>").next().unwrap_or("");
-            let Some(name) = field(head, "Name") else {
-                continue;
-            };
-            out.insert(
-                name,
-                ClassMeta {
-                    category: field(head, "ClassCategory").unwrap_or_default(),
-                    explorer_order: field(head, "ExplorerOrder").and_then(|v| v.trim().parse().ok()),
-                    service_visibility: field_tok(head, "ServiceVisibility").and_then(|v| v.trim().parse().ok()),
-                },
-            );
-        }
-        out
-    })
+        out.insert(
+            name,
+            ClassMeta {
+                category: field(head, "ClassCategory").unwrap_or_default(),
+                explorer_order: field(head, "ExplorerOrder").and_then(|v| v.trim().parse().ok()),
+                service_visibility: field_tok(head, "ServiceVisibility").and_then(|v| v.trim().parse().ok()),
+            },
+        );
+    }
+    if out.is_empty() {
+        return &EMPTY;
+    }
+    M.get_or_init(|| out)
 }
 
 /// Studio's Explorer order for a class (lower first; classes without one last).
 pub fn explorer_order(class: &str) -> i32 {
-    class_meta().get(class).and_then(|m| m.explorer_order).unwrap_or(i32::MAX)
+    let m = class_meta();
+    if let Some(order) = m.get(class).and_then(|m| m.explorer_order) {
+        return order;
+    }
+    if m.is_empty() {
+        return match class {
+            "Workspace" => 5,
+            "Players" => 20,
+            "Lighting" => 30,
+            "MaterialService" => 31,
+            "ReplicatedFirst" => 32,
+            "ReplicatedStorage" => 33,
+            "ServerScriptService" => 34,
+            "ServerStorage" => 35,
+            "StarterGui" => 36,
+            "StarterPack" => 37,
+            "StarterPlayer" => 38,
+            "Teams" => 140,
+            "SoundService" => 500,
+            "Chat" => 510,
+            "TextChatService" => 511,
+            "VoiceChatService" => 520,
+            "LocalizationService" => 530,
+            "TestService" | "VRService" => 1000,
+            _ => i32::MAX,
+        };
+    }
+    i32::MAX
 }
 
 /// Per-member ReflectionMetadata: (PropertyOrder, Browsable), by (class, member).
 pub fn member_meta() -> &'static HashMap<(String, String), (Option<i32>, bool)> {
     static M: OnceLock<HashMap<(String, String), (Option<i32>, bool)>> = OnceLock::new();
-    M.get_or_init(|| {
-        let mut out = HashMap::new();
-        let Some(dir) = rustudio_core::default_scripts::studio_dir() else {
-            return out;
+    static EMPTY: std::sync::LazyLock<HashMap<(String, String), (Option<i32>, bool)>> =
+        std::sync::LazyLock::new(HashMap::new);
+    if let Some(m) = M.get() {
+        return m;
+    }
+    let Some(dir) = rustudio_core::default_scripts::studio_dir() else {
+        return &EMPTY;
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) else {
+        return &EMPTY;
+    };
+    let mut out = HashMap::new();
+    let field = |chunk: &str, tag: &str, name: &str| -> Option<String> {
+        let key = format!("<{tag} name=\"{name}\">");
+        let i = chunk.find(&key)? + key.len();
+        let j = chunk[i..].find('<')? + i;
+        Some(chunk[i..j].to_string())
+    };
+    for chunk in text.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
+        let head = chunk.split("</Properties>").next().unwrap_or("");
+        let Some(class) = field(head, "string", "Name") else {
+            continue;
         };
-        let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) else {
-            return out;
-        };
-        let field = |chunk: &str, tag: &str, name: &str| -> Option<String> {
-            let key = format!("<{tag} name=\"{name}\">");
-            let i = chunk.find(&key)? + key.len();
-            let j = chunk[i..].find('<')? + i;
-            Some(chunk[i..j].to_string())
-        };
-        for chunk in text.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
-            let head = chunk.split("</Properties>").next().unwrap_or("");
-            let Some(class) = field(head, "string", "Name") else {
+        for mem in chunk.split("<Item class=\"ReflectionMetadataMember\"").skip(1) {
+            let mh = mem.split("</Properties>").next().unwrap_or("");
+            let Some(name) = field(mh, "string", "Name") else {
                 continue;
             };
-            for mem in chunk.split("<Item class=\"ReflectionMetadataMember\"").skip(1) {
-                let mh = mem.split("</Properties>").next().unwrap_or("");
-                let Some(name) = field(mh, "string", "Name") else {
-                    continue;
-                };
-                let order = field(mh, "string", "PropertyOrder").and_then(|v| v.trim().parse().ok());
-                let browsable = field(mh, "bool", "Browsable")
-                    .or_else(|| field(mh, "string", "Browsable"))
-                    .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"));
-                out.insert((class.clone(), name), (order, browsable));
-            }
+            let order = field(mh, "string", "PropertyOrder").and_then(|v| v.trim().parse().ok());
+            let browsable = field(mh, "bool", "Browsable")
+                .or_else(|| field(mh, "string", "Browsable"))
+                .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"));
+            out.insert((class.clone(), name), (order, browsable));
         }
-        out
-    })
+    }
+    if out.is_empty() {
+        return &EMPTY;
+    }
+    M.get_or_init(|| out)
 }
 
 /// StarterPlayer.GameSettingsAvatar (Enum.GameAvatarType): R6 0, R15 1, PlayerChoice 2.

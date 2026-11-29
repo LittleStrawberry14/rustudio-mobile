@@ -339,6 +339,9 @@ pub struct Editor {
     /// In-flight yielding Command Bar evaluations `(play_side, eval_id)`.
     pub(crate) command_evals: Vec<(Option<rustudio_engine::runtime::Side>, u64)>,
     pub(crate) command_eval_seq: u64,
+    /// Last seen `studio_content::install_generation()` so UI & GUI fonts
+    /// hot-reload the moment first-launch Studio content finishes downloading.
+    pub(crate) studio_content_gen: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -533,6 +536,7 @@ impl RustudioApp {
             switch_to_viewport: false,
             command_evals: Vec::new(),
             command_eval_seq: 0,
+            studio_content_gen: rustudio_core::studio_content::install_generation(),
         };
         ed.init_native_plugin_suite();
         ed.info(format!(
@@ -2502,6 +2506,13 @@ impl RustudioApp {
         }
         ed.hud = HudStats::default();
         ed.game.poll_assets();
+        let content_gen = rustudio_core::studio_content::install_generation();
+        if content_gen != ed.studio_content_gen {
+            ed.studio_content_gen = content_gen;
+            rustudio_engine::ti::install(&ctx);
+            ed.game.gui.reset_fonts();
+            ctx.request_repaint();
+        }
         ed.flush_output_changes();
         self.watchdog.stage("asset polling", "Play tick: scripts/physics");
         if ed.game.play.is_some() {
@@ -2612,6 +2623,7 @@ impl RustudioApp {
             ed.cloud_windows(&ctx);
             ed.mcp_windows(&ctx);
             ed.file_sync_popover_ui(&ctx);
+            ed.draw_studio_content_banner(&ctx);
             ed.mcp_tick(&ctx);
             if ed.harness.run.screenshot.is_some() {
                 ed.harness_tick(&ctx);
@@ -2659,6 +2671,7 @@ impl RustudioApp {
             ed.cloud_windows(&ctx);
             ed.mcp_windows(&ctx);
             ed.file_sync_popover_ui(&ctx);
+            ed.draw_studio_content_banner(&ctx);
             if (ctx.zoom_factor() - ed.ui.zoom).abs() > 1e-3 {
                 ctx.set_zoom_factor(ed.ui.zoom);
             }
