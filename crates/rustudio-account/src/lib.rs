@@ -69,7 +69,7 @@ impl_from!(
     toml::de::Error,
     toml::ser::Error
 );
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl_from!(keyring::Error);
 
 pub type Result<T> = std::result::Result<T, Error>;
