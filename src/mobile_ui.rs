@@ -384,6 +384,47 @@ fn icon_pill(
     resp.on_hover_text(tip)
 }
 
+fn icon_labeled_pill(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    width: f32,
+    height: f32,
+    active: bool,
+    tint: Color32,
+    tip: &str,
+) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let bg = if active {
+        theme::ACCENT
+    } else if resp.hovered() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(r, 8.0, bg);
+    let col = if active { Color32::WHITE } else { tint };
+    let icon_sz = (height * 0.44).clamp(13.0, 20.0);
+    let icon_r = Rect::from_center_size(
+        Pos2::new(r.center().x, r.min.y + height * 0.34),
+        Vec2::splat(icon_sz),
+    );
+    rustudio_engine::ti::paint(ui.painter(), icon_r, icon, col);
+    let lbl_col = if active {
+        Color32::WHITE
+    } else {
+        Color32::from_rgba_unmultiplied(214, 222, 238, 225)
+    };
+    ui.painter().text(
+        Pos2::new(r.center().x, r.max.y - 6.5),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional((height * 0.23).clamp(8.5, 10.5)),
+        lbl_col,
+    );
+    resp.on_hover_text(tip)
+}
+
 fn safe_bounds(screen: Rect, insets: [f32; 4], right_reserved: f32) -> [f32; 4] {
     [
         screen.min.x + insets[0].max(4.0),
@@ -1363,6 +1404,11 @@ impl Editor {
                     }
                     let horizontal = if portrait { *horizontal_portrait } else { *horizontal_landscape };
                     let use_labels = portrait && *show_labels_portrait && horizontal;
+                    let use_icon_labels = !use_labels
+                        && self.mobile_ui.layout.show_tool_labels
+                        && (w.id == "tools" || w.id == "drawers" || *only_when_selected)
+                        && (!portrait || screen.width() >= 340.0)
+                        && (portrait || screen.width() >= 730.0 || !horizontal);
                     let base_btn = if *only_when_selected {
                         28.0
                     } else if compact_top {
@@ -1373,6 +1419,24 @@ impl Editor {
                         32.0
                     };
                     let btn_sz = (base_btn * pl.scale).clamp(24.0, 52.0);
+                    let tile_w = if use_icon_labels {
+                        if horizontal {
+                            (btn_sz + 8.0).clamp(36.0, 52.0)
+                        } else {
+                            (btn_sz + 10.0).clamp(40.0, 52.0)
+                        }
+                    } else {
+                        btn_sz
+                    };
+                    let tile_h = if use_icon_labels {
+                        if horizontal {
+                            (btn_sz + 7.0).clamp(35.0, 50.0)
+                        } else {
+                            (btn_sz + 4.0).clamp(34.0, 48.0)
+                        }
+                    } else {
+                        btn_sz
+                    };
                     let est = self
                         .mobile_ui
                         .widget_rects
@@ -1382,9 +1446,9 @@ impl Editor {
                         .unwrap_or_else(|| {
                             let n = items.len().max(1) as f32;
                             if horizontal {
-                                [n * (btn_sz + 4.0) + 12.0, btn_sz + 10.0]
+                                [n * (tile_w + 3.0) + 12.0, tile_h + 10.0]
                             } else {
-                                [btn_sz + 10.0, n * (btn_sz + 4.0) + 12.0]
+                                [tile_w + 10.0, n * (tile_h + 3.0) + 12.0]
                             }
                         });
                     // Keep top-row bars aligned across the full top width (never shoved over by a drawer).
@@ -1537,7 +1601,22 @@ impl Editor {
                                                     } else {
                                                         theme::TEXT
                                                     };
-                                                    if icon_pill(ui, action.icon(), btn_sz, active, tint, action.label()).clicked() {
+                                                    let clicked = if use_icon_labels {
+                                                        icon_labeled_pill(
+                                                            ui,
+                                                            action.icon(),
+                                                            action.short_label(),
+                                                            tile_w,
+                                                            tile_h,
+                                                            active,
+                                                            tint,
+                                                            action.label(),
+                                                        )
+                                                        .clicked()
+                                                    } else {
+                                                        icon_pill(ui, action.icon(), btn_sz, active, tint, action.label()).clicked()
+                                                    };
+                                                    if clicked {
                                                         pending_action = Some(*action);
                                                     }
                                                 }
@@ -1583,14 +1662,14 @@ impl Editor {
 
                                 if horizontal {
                                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                        ui.set_min_height(btn_sz);
-                                        ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
+                                        ui.set_min_height(tile_h);
+                                        ui.spacing_mut().item_spacing = Vec2::new(if use_icon_labels { 2.0 } else { 3.0 }, 0.0);
                                         render_items(ui);
                                     });
                                 } else {
                                     ui.vertical(|ui| {
-                                        ui.set_max_width(btn_sz + 8.0);
-                                        ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
+                                        ui.set_max_width(tile_w + 8.0);
+                                        ui.spacing_mut().item_spacing = Vec2::new(0.0, if use_icon_labels { 2.0 } else { 4.0 });
                                         render_items(ui);
                                     });
                                 }
@@ -3779,6 +3858,12 @@ impl Editor {
                                                 }
                                             }
                                         });
+
+                                        ui.add_space(5.0);
+                                        let lbl_t = if self.mobile_ui.layout.show_tool_labels { 1.0 } else { 0.0 };
+                                        if menu_toggle(ui, inner_w, "Tool & Dock Labels", &mut self.mobile_ui.layout.show_tool_labels, lbl_t) {
+                                            self.mobile_ui.layout.save_to_disk();
+                                        }
 
                                         ui.add_space(5.0);
                                         if menu_tile(ui, inner_w, 34.0, "device-desktop", "Switch to Desktop UI") {

@@ -182,6 +182,13 @@ impl MobileAction {
 
     pub fn short_label(self) -> &'static str {
         match self {
+            Self::ToolTransform => "Xform",
+            Self::BoxSelect => "Box",
+            Self::MultiSelectAdd => "Multi",
+            Self::GridSnap => "Snap",
+            Self::CycleSnapStep => "Step",
+            Self::ToggleFlyPad => "Fly",
+            Self::Duplicate => "Dupe",
             Self::DrawerExplorer => "Explorer",
             Self::DrawerProps => "Props",
             Self::DrawerOutput => "Output",
@@ -190,6 +197,11 @@ impl MobileAction {
             Self::DrawerScripts => "Scripts",
             Self::DrawerPlugins => "Plugins",
             Self::ManagePlugins => "Manage",
+            Self::ToggleGrid => "Grid",
+            Self::CustomizeUi => "Layout",
+            Self::OpenLocal => "Open",
+            Self::OpenRoblox => "Cloud",
+            Self::SwitchDesktopUi => "Desktop",
             other => other.label(),
         }
     }
@@ -475,6 +487,8 @@ pub struct MobileLayoutConfig {
     pub double_tap_focus: bool,
     #[serde(default = "default_true")]
     pub long_press_menu: bool,
+    #[serde(default = "default_true")]
+    pub show_tool_labels: bool,
     pub widgets: Vec<HudWidget>,
 }
 
@@ -560,6 +574,7 @@ impl MobileLayoutConfig {
             haptics_enabled: true,
             double_tap_focus: true,
             long_press_menu: true,
+            show_tool_labels: true,
             widgets: vec![
                 HudWidget {
                     id: "top_left".into(),

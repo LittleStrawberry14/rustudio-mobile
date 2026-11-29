@@ -159,7 +159,7 @@ impl WaterPass {
             min_filter: wgpu::FilterMode::Linear,
             // Mipmapped: far ripples average out instead of shimmering.
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: rustudio_core::mech::TEXTURE_ANISOTROPY,
+            anisotropy_clamp: if cfg!(target_os = "android") { 2 } else { rustudio_core::mech::TEXTURE_ANISOTROPY },
             ..Default::default()
         });
         WaterPass {

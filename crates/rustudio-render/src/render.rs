@@ -2294,7 +2294,9 @@ impl SeeThrough {
             // (in the pass that also draws the editor's lines: with depth)
             decode: pipe("see-through decode", "fs_see_decode", true),
             layout,
-            linear: std::env::var_os("RUSTUDIO_LINEAR_BLEND").is_some(),
+            // On Android tiled GPUs, blend decals & transparent parts inline in
+            // the main scene pass instead of 3 extra full-screen RGBA16F passes.
+            linear: cfg!(target_os = "android") || std::env::var_os("RUSTUDIO_LINEAR_BLEND").is_some(),
         }
     }
 
@@ -3463,8 +3465,8 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             // Also the material maps' sampler: Studio's anisotropic filter
-            // at the device default (mech::TEXTURE_ANISOTROPY).
-            anisotropy_clamp: rustudio_core::mech::TEXTURE_ANISOTROPY,
+            // at the device default (mech::TEXTURE_ANISOTROPY), capped at 2x on Android.
+            anisotropy_clamp: if cfg!(target_os = "android") { 2 } else { rustudio_core::mech::TEXTURE_ANISOTROPY },
             ..Default::default()
         });
         let low_material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -3599,9 +3601,9 @@ impl Renderer {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             // Mipmapped and anisotropic, like Studio: finely tiled textures
-            // average out at a distance instead of sparkling.
+            // average out at a distance instead of sparkling (capped at 2x on Android).
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: rustudio_core::mech::TEXTURE_ANISOTROPY,
+            anisotropy_clamp: if cfg!(target_os = "android") { 2 } else { rustudio_core::mech::TEXTURE_ANISOTROPY },
             ..Default::default()
         });
         let glass_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5220,8 +5222,23 @@ impl Renderer {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
                 .create_view(&Default::default())
         };
-        let see_view = tex("viewport-see-through", HDR_FORMAT, samples,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
+        let see_view = if viewport.see.linear {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("viewport-see-through-dummy"),
+                    size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: HDR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        } else {
+            tex("viewport-see-through", HDR_FORMAT, samples,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default())
+        };
         let see_encode_bg = viewport.see.bind(device, &msaa_view);
         let see_decode_bg = viewport.see.bind(device, &see_view);
         let depth = tex(
@@ -6827,7 +6844,11 @@ impl Renderer {
             pass.set_vertex_buffer(1, self.instance_buf.slice(..));
             pass.set_pipeline(&viewport.decal_depth);
             for r in &surface_decal_runs {
-                draw_dynamic_uncounted(&mut pass, r.0, r.1..r.2);
+                // fs_decal_depth discards every pixel when ta * color.a < 1.0,
+                // so semi-transparent decals/textures (e.g. Baseplate grid) write no depth.
+                if raw[r.1 as usize..r.2 as usize].iter().any(|part| part.color[3] >= 0.999) {
+                    draw_dynamic_uncounted(&mut pass, r.0, r.1..r.2);
+                }
             }
             for r in &blend_runs {
                 if raw[r.1 as usize..r.2 as usize].iter().any(|part| part.extra[3] == DECAL_TEX_MODE) {
