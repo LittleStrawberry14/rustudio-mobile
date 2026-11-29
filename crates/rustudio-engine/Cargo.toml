@@ -14,8 +14,10 @@ rustudio-render = { path = "../rustudio-render" }
 # a leaf.
 rustudio-account = { path = "../rustudio-account" }
 # luau-jit: Luau's code generator for --!native scripts (vendor mlua: only
-# those, as Roblox; RUSTUDIO_NO_NATIVE=1 turns it off).
-mlua = { version = "0.12", features = ["luau", "luau-jit"] }
+# those, as Roblox; RUSTUDIO_NO_NATIVE=1 turns it off). iOS gets no JIT:
+# unsigned/sideloaded apps may not execute generated code, so --!native
+# scripts run interpreted there.
+mlua = { version = "0.12", features = ["luau"] }
 # theme.rs's dock_style and gui.rs's paint callback take egui's (and the dock's)
 # types; gui.rs hands the renderer egui_wgpu's RenderState.
 egui = "0.36"
@@ -52,3 +54,6 @@ rapier3d = { version = "0.36", features = ["parallel", "profiler"] }
 
 [dev-dependencies]
 rustudio-physics = { path = "../rustudio-physics", features = ["test-support"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+mlua = { version = "0.12", features = ["luau-jit"] }
