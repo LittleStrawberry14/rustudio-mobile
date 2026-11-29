@@ -103,6 +103,9 @@ draco-core = { version = "2.3", default-features = false, features = ["decoder",
 
 [patch.crates-io]
 rustls = { path = "vendor/rustls" }
+# rfd 0.15.4 vendored for its iOS backend (UIDocumentPicker); upstream
+# rfd has no iOS backend at all. See vendor/rfd/src/backend/ios.rs.
+rfd = { path = "vendor/rfd" }
 # Luau 745 (crates.io luau0-src 0.23.0+luau745): its compiler reuses dead
 # locals' registers, without which Place A' Weapons client (3k lines)
 # runs out of the 200 local registers. mlua-sys 0.13.0 is vendored only to
