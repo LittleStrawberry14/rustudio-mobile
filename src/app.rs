@@ -2329,6 +2329,13 @@ impl eframe::App for RustudioApp {
             self.egui_ctx = Some(ui.ctx().clone());
         }
         self.frame(ui);
+        // On Android, `RustudioActivity`'s `ImeProxyView` owns the soft keyboard
+        // lifecycle exclusively via `android_bridge`. Suppress `egui_winit`'s
+        // `window.set_ime_allowed()` calls, which route through `android-activity`
+        // onto `decorView` with `SHOW_IMPLICIT`/`HIDE_IMPLICIT_ONLY` and fight
+        // with (or immediately dismiss) our IME on OEM ROMs.
+        #[cfg(target_os = "android")]
+        ui.ctx().output_mut(|o| o.ime = None);
     }
 }
 

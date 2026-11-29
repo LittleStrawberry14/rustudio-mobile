@@ -19,6 +19,7 @@ import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.DisplayCutout;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -30,6 +31,7 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -66,19 +68,50 @@ public class RustudioActivity extends NativeActivity {
     private int lastImeHeightPx = -1;
 
     /**
-     * Tiny focusable overlay view that bridges Android's InputMethodManager
+     * Tiny transparent EditText overlay that bridges Android's InputMethodManager
      * directly into Rust/egui without disturbing NativeActivity's ANativeWindow.
+     * Subclassing EditText ensures OEM ROMs (MIUI/HyperOS, OneUI, ColorOS)
+     * always recognize it as an editable target when showing the soft keyboard.
      */
-    private static final class ImeProxyView extends View {
+    private static final class ImeProxyView extends EditText {
+        private int composingCodePoints = 0;
+
         ImeProxyView(Context context) {
             super(context);
             setFocusable(true);
             setFocusableInTouchMode(true);
+            setBackground(null);
+            setCursorVisible(false);
+            setTextColor(0);
+            setHighlightColor(0);
+            setPadding(0, 0, 0, 0);
+            setSingleLine(false);
+            setAlpha(0.01f);
+            setInputType(
+                InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            );
+            setImeOptions(
+                EditorInfo.IME_FLAG_NO_FULLSCREEN
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_FLAG_NO_ENTER_ACTION
+            );
+        }
+
+        void resetComposing() {
+            composingCodePoints = 0;
         }
 
         @Override
         public boolean onCheckIsTextEditor() {
             return true;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            // Never intercept touches at (0, 0); NativeActivity handles all touch input.
+            return false;
         }
 
         @Override
@@ -89,9 +122,35 @@ public class RustudioActivity extends NativeActivity {
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
                 | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+            composingCodePoints = 0;
             return new BaseInputConnection(this, false) {
+                private void clearComposing() {
+                    for (int i = 0; i < composingCodePoints; i++) {
+                        nativeOnImeKey(KeyEvent.KEYCODE_DEL);
+                    }
+                    composingCodePoints = 0;
+                }
+
+                @Override
+                public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                    clearComposing();
+                    if (text != null && text.length() > 0) {
+                        String s = text.toString();
+                        composingCodePoints = Character.codePointCount(s, 0, s.length());
+                        nativeOnImeText(s);
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean finishComposingText() {
+                    composingCodePoints = 0;
+                    return true;
+                }
+
                 @Override
                 public boolean commitText(CharSequence text, int newCursorPosition) {
+                    clearComposing();
                     if (text != null && text.length() > 0) {
                         nativeOnImeText(text.toString());
                     }
@@ -100,12 +159,14 @@ public class RustudioActivity extends NativeActivity {
 
                 @Override
                 public boolean performEditorAction(int editorAction) {
+                    composingCodePoints = 0;
                     nativeOnImeKey(KeyEvent.KEYCODE_ENTER);
                     return true;
                 }
 
                 @Override
                 public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    composingCodePoints = Math.max(0, composingCodePoints - beforeLength);
                     for (int i = 0; i < beforeLength; i++) {
                         nativeOnImeKey(KeyEvent.KEYCODE_DEL);
                     }
@@ -116,8 +177,14 @@ public class RustudioActivity extends NativeActivity {
                 public boolean sendKeyEvent(KeyEvent event) {
                     if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
                         int code = event.getKeyCode();
-                        if (code == KeyEvent.KEYCODE_DEL
-                            || code == KeyEvent.KEYCODE_ENTER
+                        if (code == KeyEvent.KEYCODE_DEL) {
+                            if (composingCodePoints > 0) {
+                                composingCodePoints--;
+                            }
+                            nativeOnImeKey(code);
+                            return true;
+                        }
+                        if (code == KeyEvent.KEYCODE_ENTER
                             || code == KeyEvent.KEYCODE_NUMPAD_ENTER
                             || code == KeyEvent.KEYCODE_TAB
                             || code == KeyEvent.KEYCODE_ESCAPE
@@ -125,11 +192,13 @@ public class RustudioActivity extends NativeActivity {
                             || code == KeyEvent.KEYCODE_DPAD_RIGHT
                             || code == KeyEvent.KEYCODE_DPAD_UP
                             || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                            composingCodePoints = 0;
                             nativeOnImeKey(code);
                             return true;
                         }
                         int ch = event.getUnicodeChar();
                         if (ch > 0 && !Character.isISOControl(ch)) {
+                            composingCodePoints = 0;
                             nativeOnImeText(new String(Character.toChars(ch)));
                             return true;
                         }
@@ -277,11 +346,10 @@ public class RustudioActivity extends NativeActivity {
         int imeHeight = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsets insets = decor.getRootWindowInsets();
-            if (insets != null) {
+            if (insets != null && insets.isVisible(WindowInsets.Type.ime())) {
                 imeHeight = insets.getInsets(WindowInsets.Type.ime()).bottom;
             }
-        }
-        if (imeHeight == 0) {
+        } else {
             imeHeight = measureVisibleFrameImeHeight(decor);
         }
         reportImeHeight(imeHeight);
@@ -296,18 +364,19 @@ public class RustudioActivity extends NativeActivity {
             top = cutout.top;
             right = cutout.right;
             bottom = cutout.bottom;
-            Insets ime = insets.getInsets(WindowInsets.Type.ime());
-            imeHeight = ime.bottom;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            DisplayCutout dc = insets.getDisplayCutout();
-            if (dc != null) {
-                left = dc.getSafeInsetLeft();
-                top = dc.getSafeInsetTop();
-                right = dc.getSafeInsetRight();
-                bottom = dc.getSafeInsetBottom();
+            if (insets.isVisible(WindowInsets.Type.ime())) {
+                imeHeight = insets.getInsets(WindowInsets.Type.ime()).bottom;
             }
-        }
-        if (imeHeight == 0) {
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                DisplayCutout dc = insets.getDisplayCutout();
+                if (dc != null) {
+                    left = dc.getSafeInsetLeft();
+                    top = dc.getSafeInsetTop();
+                    right = dc.getSafeInsetRight();
+                    bottom = dc.getSafeInsetBottom();
+                }
+            }
             View decor = getWindow() != null ? getWindow().getDecorView() : null;
             imeHeight = measureVisibleFrameImeHeight(decor);
         }
@@ -339,10 +408,28 @@ public class RustudioActivity extends NativeActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     public void showSoftKeyboard() {
         runOnUiThread(() -> {
             if (imeView == null) return;
+            if (getWindow() != null) {
+                getWindow().clearFlags(
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+                );
+            }
+            imeView.resetComposing();
+            imeView.setFocusable(true);
+            imeView.setFocusableInTouchMode(true);
             imeView.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.restartInput(imeView);
+                boolean shown = imm.showSoftInput(imeView, 0);
+                if (!shown) {
+                    imm.showSoftInput(imeView, InputMethodManager.SHOW_FORCED);
+                }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController wic = imeView.getWindowInsetsController();
                 if (wic != null) {
@@ -352,9 +439,12 @@ public class RustudioActivity extends NativeActivity {
             imeView.post(() -> {
                 if (imeView == null) return;
                 imeView.requestFocus();
-                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm != null) {
-                    imm.showSoftInput(imeView, 0);
+                InputMethodManager imm2 = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm2 != null) {
+                    boolean shown = imm2.showSoftInput(imeView, 0);
+                    if (!shown) {
+                        imm2.showSoftInput(imeView, InputMethodManager.SHOW_FORCED);
+                    }
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     WindowInsetsController wic = imeView.getWindowInsetsController();
@@ -373,6 +463,9 @@ public class RustudioActivity extends NativeActivity {
 
     public void hideSoftKeyboard() {
         runOnUiThread(() -> {
+            if (imeView != null) {
+                imeView.resetComposing();
+            }
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             View target = imeView != null ? imeView : getWindow().getDecorView();
             if (imm != null && target != null) {
