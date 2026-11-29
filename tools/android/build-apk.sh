@@ -255,11 +255,13 @@ for abi in "${ABIS[@]}"; do
       TARGET="aarch64-linux-android"
       TRIPLE="aarch64-linux-android"
       ENV_TARGET="AARCH64_LINUX_ANDROID"
+      CLANG_ARCH="aarch64"
       ;;
     x86_64)
       TARGET="x86_64-linux-android"
       TRIPLE="x86_64-linux-android"
       ENV_TARGET="X86_64_LINUX_ANDROID"
+      CLANG_ARCH="x86_64"
       ;;
   esac
 
@@ -267,6 +269,7 @@ for abi in "${ABIS[@]}"; do
   CXX_BIN="$TOOLCHAIN/bin/${TRIPLE}${API_LEVEL}-clang++"
   AR_BIN="$TOOLCHAIN/bin/llvm-ar"
   RANLIB_BIN="$TOOLCHAIN/bin/llvm-ranlib"
+  BUILTINS_LIB="$(find "$TOOLCHAIN/lib/clang" -name "libclang_rt.builtins-${CLANG_ARCH}-android.a" 2>/dev/null | head -n 1 || true)"
 
   echo "    -> cargo build --target $TARGET ${CARGO_PROFILE_ARGS[*]}"
   (
@@ -276,19 +279,30 @@ for abi in "${ABIS[@]}"; do
     export "CXX_${TARGET//-/_}=$CXX_BIN"
     export "AR_${TARGET//-/_}=$AR_BIN"
     export "RANLIB_${TARGET//-/_}=$RANLIB_BIN"
-    export "CARGO_TARGET_${ENV_TARGET}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
+    RUSTFLAGS_EXTRA="-C link-arg=-Wl,-z,max-page-size=16384"
+    if [[ -n "$BUILTINS_LIB" ]]; then
+      # Statically link compiler-rt builtins (e.g. __clear_cache on aarch64)
+      # so Android's dynamic linker never fails with UnsatisfiedLinkError.
+      RUSTFLAGS_EXTRA="$RUSTFLAGS_EXTRA -C link-arg=$BUILTINS_LIB"
+    fi
+    export "CARGO_TARGET_${ENV_TARGET}_RUSTFLAGS=$RUSTFLAGS_EXTRA"
     cargo build \
       -p rustudio-android \
       --target "$TARGET" \
       "${CARGO_PROFILE_ARGS[@]}"
   )
 
+  SO_OUT="$STAGE/apk-staging/lib/$abi/librustudio_android.so"
   mkdir -p "$STAGE/apk-staging/lib/$abi"
-  cp "$REPO_ROOT/target/$TARGET/$PROFILE_DIR/librustudio_android.so" "$STAGE/apk-staging/lib/$abi/librustudio_android.so"
+  cp "$REPO_ROOT/target/$TARGET/$PROFILE_DIR/librustudio_android.so" "$SO_OUT"
   if [[ "$PROFILE" == "release" ]]; then
-    "$TOOLCHAIN/bin/llvm-strip" --strip-unneeded "$STAGE/apk-staging/lib/$abi/librustudio_android.so"
+    "$TOOLCHAIN/bin/llvm-strip" --strip-unneeded "$SO_OUT"
   else
-    "$TOOLCHAIN/bin/llvm-strip" --strip-debug "$STAGE/apk-staging/lib/$abi/librustudio_android.so"
+    "$TOOLCHAIN/bin/llvm-strip" --strip-debug "$SO_OUT"
+  fi
+  if "$TOOLCHAIN/bin/llvm-nm" -D -u "$SO_OUT" | grep -qE '[[:space:]]__clear_cache(@|$)'; then
+    echo "ERROR: $SO_OUT still has unresolved __clear_cache symbol!" >&2
+    exit 1
   fi
   cp "$SYSROOT/usr/lib/$TRIPLE/libc++_shared.so" "$STAGE/apk-staging/lib/$abi/libc++_shared.so"
 done
@@ -333,7 +347,7 @@ with zipfile.ZipFile(apk, "a") as zf:
 PY
 )
 
-"$ZIPALIGN" -f -p 4 "$UNALIGNED" "$ALIGNED"
+"$ZIPALIGN" -f -P 16 4 "$UNALIGNED" "$ALIGNED"
 
 echo "==> [6/6] Signing APK"
 if [[ -n "${RUSTUDIO_KEYSTORE:-}" ]]; then

@@ -22,7 +22,7 @@ characters, and GUIs—built on the same Rust engine as
 
 ![The rustudio mobile home screen](docs/images/home.png)
 
-> This mobile port is still early (`v0.0.1`), so bug reports and contributions are super welcome! Come hang out, ask for help, or report issues on the [Discord](https://discord.gg/pdVZpADpWr).
+> This mobile port is still early, so bug reports and contributions are super welcome! Come hang out, ask for help, or report issues on the [Discord](https://discord.gg/pdVZpADpWr).
 
 ## Features
 
@@ -78,7 +78,7 @@ the default Android debug keystore, set `RUSTUDIO_KEYSTORE` (along with
 
 | Platform | Status |
 |---|---|
-| Android (`arm64-v8a`, API 28+) | Supported (early `v0.0.1`) |
+| Android (`arm64-v8a`, API 28+) | Supported (early) |
 | Android (`x86_64`, emulators) | Supported |
 | iOS / iPadOS | Planned |
 

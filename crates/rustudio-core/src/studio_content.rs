@@ -116,15 +116,22 @@ pub fn spawn_background_install_if_missing() {
         return;
     }
     let _ = std::thread::Builder::new().name("studio-content".into()).spawn(|| {
+        eprintln!("[studio-content] starting background download from Roblox CDN");
         post(false, "No Roblox Studio install found: downloading Studio's built-in content (default character, player scripts, fonts, textures, sounds; about 60 MB) from Roblox's CDN…".into());
-        match install(&|_| {}) {
-            Ok(v) => post(false, format!(
-                "Studio content {v} installed in {}. Play now uses Roblox's default character and player scripts; restart rustudio to use Studio's fonts everywhere.",
-                install_dir().display()
-            )),
-            Err(e) => post(true, format!(
-                "Couldn't download Studio's built-in content: {e}. Run `rustudio --install-studio-content` to retry, or point RUSTUDIO_STUDIO_DIR at a Studio install."
-            )),
+        match install(&|step| eprintln!("[studio-content] {step}")) {
+            Ok(v) => {
+                eprintln!("[studio-content] installed {v} in {}", install_dir().display());
+                post(false, format!(
+                    "Studio content {v} installed in {}. Play now uses Roblox's default character and player scripts; restart rustudio to use Studio's fonts everywhere.",
+                    install_dir().display()
+                ));
+            }
+            Err(e) => {
+                eprintln!("[studio-content] error: {e}");
+                post(true, format!(
+                    "Couldn't download Studio's built-in content: {e}. Run `rustudio --install-studio-content` to retry, or point RUSTUDIO_STUDIO_DIR at a Studio install."
+                ));
+            }
         }
     });
 }

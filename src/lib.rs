@@ -1380,6 +1380,10 @@ pub fn run_android(android_app: android_activity::AndroidApp) -> eframe::Result<
         android_app: Some(android_app),
         ..Default::default()
     };
+    // First launch without bundled Studio content: fetch Studio's built-in
+    // content from Roblox's CDN in the background (same path as desktop).
+    rustudio_core::studio_content::spawn_background_install_if_missing();
+
     // Open the Start Page on launch (with its mobile-friendly layout) so users
     // can pick a template, open a cloud experience, or resume a recent file.
     let demo = false;
