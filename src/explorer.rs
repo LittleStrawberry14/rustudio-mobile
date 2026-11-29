@@ -27,6 +27,9 @@ const AUTO_SCROLL_EDGE: f32 = 24.0;
 pub struct ExplorerState {
     pub expanded: HashSet<Ref>,
     pub renaming: Option<(Ref, String)>,
+    /// Frames after starting a rename during which focus-loss/outside-press
+    /// checks are suppressed so touch buttons don't immediately commit/cancel.
+    rename_grace: u8,
     pub filter: String,
     pub scroll_to: Option<Ref>,
     anchor: Option<Ref>,
@@ -518,39 +521,76 @@ impl Editor {
             rustudio_engine::ti::paint(&painter, er, glyph, col);
             e.on_hover_text("Toggle UI Visibility (ShowDevelopmentGui)")
         });
-        // The "+" just right of the name while the row is hovered (Studio's quick insert).
+        // The "+" just right of the name while the row is hovered (Studio's quick insert),
+        // or right-aligned touch quick actions (+, Rename, Delete) on the selected row in Mobile UI.
+        let renaming = self.explorer.renaming.as_ref().is_some_and(|(rr, _)| *rr == r);
+        let mobile = rustudio_core::rustudio_settings::mobile_ui();
         let label = if name.is_empty() { format!("({class})") } else { name.clone() };
         let name_w = ui.fonts_mut(|f| f.layout_no_wrap(label, egui::FontId::proportional(13.0), theme::TEXT).size().x);
         let right_pad = if is_starter_gui { 28.0 } else { 10.0 };
-        let plus_x = (text_pos.x + name_w + 6.0 + 8.0).min(rect.max.x - right_pad);
-        let plus_rect = Rect::from_center_size(Pos2::new(plus_x, rect.center().y), Vec2::splat(16.0));
-        let row_hot = ui.rect_contains_pointer(rect) && !egui::DragAndDrop::has_any_payload(ui.ctx());
-        let plus = row_hot.then(|| ui.interact(plus_rect, egui::Id::new(("explorer_plus", r)), Sense::click()));
-        if let Some(p) = &plus {
-            if p.hovered() {
-                painter.rect_filled(plus_rect.expand(1.0), 3.0, theme::ACTIVE_TAB);
+        let mut mob_rename = None;
+        let mut mob_delete = None;
+        let plus = if mobile && selected && !renaming {
+            let mut rx = rect.max.x - right_pad;
+            let del_resp = if depth > 0 {
+                let dr = Rect::from_center_size(Pos2::new(rx, rect.center().y), Vec2::splat(18.0));
+                rx -= 22.0;
+                let d = ui.interact(dr, egui::Id::new(("explorer_mob_del", r)), Sense::click());
+                painter.rect_filled(dr, 4.0, Color32::from_rgba_unmultiplied(239, 68, 68, 42));
+                rustudio_engine::ti::paint(&painter, dr.shrink(2.0), "trash", Color32::from_rgb(248, 130, 130));
+                Some(d)
+            } else {
+                None
+            };
+            mob_delete = del_resp;
+            let rr = Rect::from_center_size(Pos2::new(rx, rect.center().y), Vec2::splat(18.0));
+            rx -= 22.0;
+            let ren = ui.interact(rr, egui::Id::new(("explorer_mob_rename", r)), Sense::click());
+            painter.rect_filled(rr, 4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28));
+            rustudio_engine::ti::paint(&painter, rr.shrink(2.0), "pencil", Color32::WHITE);
+            mob_rename = Some(ren);
+            let pr = Rect::from_center_size(Pos2::new(rx, rect.center().y), Vec2::splat(18.0));
+            let p = ui.interact(pr, egui::Id::new(("explorer_plus", r)), Sense::click());
+            painter.rect_filled(pr, 4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28));
+            rustudio_engine::ti::paint(&painter, pr.shrink(2.0), "plus", Color32::WHITE);
+            self.explorer.plus_rect = Some((r, pr));
+            Some(p)
+        } else {
+            let plus_x = (text_pos.x + name_w + 6.0 + 8.0).min(rect.max.x - right_pad);
+            let plus_rect = Rect::from_center_size(Pos2::new(plus_x, rect.center().y), Vec2::splat(16.0));
+            let row_hot = ui.rect_contains_pointer(rect) && !egui::DragAndDrop::has_any_payload(ui.ctx());
+            let plus = row_hot.then(|| ui.interact(plus_rect, egui::Id::new(("explorer_plus", r)), Sense::click()));
+            if let Some(p) = &plus {
+                if p.hovered() {
+                    painter.rect_filled(plus_rect.expand(1.0), 3.0, theme::ACTIVE_TAB);
+                }
+                rustudio_engine::ti::paint(&painter, plus_rect, "plus", if p.hovered() { Color32::WHITE } else { theme::TEXT });
+                self.explorer.plus_rect = Some((r, plus_rect));
             }
-            rustudio_engine::ti::paint(&painter, plus_rect, "plus", if p.hovered() { Color32::WHITE } else { theme::TEXT });
-            self.explorer.plus_rect = Some((r, plus_rect));
-        }
+            plus
+        };
 
-        let renaming = self.explorer.renaming.as_ref().is_some_and(|(rr, _)| *rr == r);
         if renaming {
             let edit_rect = Rect::from_min_max(Pos2::new(text_pos.x, rect.min.y + 1.0), Pos2::new(rect.max.x - 4.0, rect.max.y - 1.0));
             let mut text = self.explorer.renaming.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
             let edit = ui.put(edit_rect, egui::TextEdit::singleline(&mut text).margin(Vec2::new(2.0, 0.0)));
+            let grace = self.explorer.rename_grace > 0;
+            if grace {
+                self.explorer.rename_grace -= 1;
+            }
             // A press anywhere else (the 3D view included, which egui's focus
             // never sees) ends the rename and keeps the new name, as in Studio.
-            let clicked_out = ui.input(|i| {
-                i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !edit_rect.contains(p))
-            });
-            if !clicked_out {
+            let clicked_out = !grace
+                && ui.input(|i| {
+                    i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !edit_rect.contains(p))
+                });
+            if grace || !clicked_out {
                 edit.request_focus();
             }
             let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             if esc {
                 self.explorer.renaming = None;
-            } else if enter || edit.lost_focus() || clicked_out {
+            } else if enter || (!grace && (edit.lost_focus() || clicked_out)) {
                 actions.push(RowAction::Rename(r, text));
             } else {
                 self.explorer.renaming = Some((r, text));
@@ -577,6 +617,14 @@ impl Editor {
         }
         if let Some(p) = plus.filter(|p| p.clicked()) {
             actions.push(RowAction::InsertDialog(r, p.rect.right_bottom()));
+            return;
+        }
+        if mob_rename.is_some_and(|b| b.clicked()) {
+            actions.push(RowAction::StartRename(r));
+            return;
+        }
+        if mob_delete.is_some_and(|b| b.clicked()) {
+            actions.push(RowAction::Action("delete"));
             return;
         }
         if resp.clicked() {
@@ -803,6 +851,8 @@ impl Editor {
             RowAction::StartRename(r) => {
                 let name = self.game.doc.dom.get_by_ref(r).map(|i| i.name.clone()).unwrap_or_default();
                 self.explorer.renaming = Some((r, name));
+                self.explorer.rename_grace = 3;
+                crate::android_bridge::show_keyboard_now();
             }
             RowAction::Rename(r, name) => {
                 self.explorer.renaming = None;

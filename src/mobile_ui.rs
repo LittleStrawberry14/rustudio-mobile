@@ -285,6 +285,7 @@ pub struct MobileUiState {
     pub cmd_input: String,
     pub open_scripts: Vec<Ref>,
     pub active_script: Option<Ref>,
+    pub scripts_fullscreen: bool,
     anims: MobileAnims,
 }
 
@@ -340,6 +341,7 @@ impl Default for MobileUiState {
             cmd_input: String::new(),
             open_scripts: Vec::new(),
             active_script: None,
+            scripts_fullscreen: false,
             anims,
         }
     }
@@ -465,6 +467,7 @@ impl Editor {
             || self.cloud.settings_open
             || self.plugin_store.ui.open
             || self.game.account.open
+            || (self.mobile_ui.open_drawer == Some(MobileDrawer::Scripts) && self.mobile_ui.scripts_fullscreen)
         {
             self.mobile_ui.joystick_touch = None;
             self.mobile_ui.joystick_mouse_origin = None;
@@ -2849,20 +2852,44 @@ impl Editor {
             return;
         }
 
+        let ime_open = ime_h > 40.0;
+        let scripts_expanded = drawer == MobileDrawer::Scripts
+            && (self.mobile_ui.scripts_fullscreen || (!portrait && ime_open));
         let drawer_rect = if portrait {
-            let h = ((screen.height() - ime_h) * 0.44).clamp(200.0, 420.0);
-            let bottom = screen.max.y - insets[3].max(8.0) - 46.0 - ime_h;
+            let safe_top = screen.min.y + insets[1].max(4.0) + if ime_open || scripts_expanded { 4.0 } else { 48.0 };
+            let bottom = if ime_open {
+                (screen.max.y - ime_h - 4.0).max(safe_top + 110.0)
+            } else if scripts_expanded {
+                (screen.max.y - insets[3].max(8.0) - 46.0).max(safe_top + 180.0)
+            } else {
+                (screen.max.y - insets[3].max(8.0) - 46.0).max(safe_top + 180.0)
+            };
+            let top = if scripts_expanded {
+                safe_top
+            } else {
+                let h = ((screen.height() - ime_h) * 0.44).clamp(160.0, 420.0);
+                (bottom - h).max(safe_top)
+            };
             Rect::from_min_max(
-                Pos2::new(screen.min.x + insets[0].max(6.0), (bottom - h).max(screen.min.y + insets[1] + 48.0)),
-                Pos2::new(screen.max.x - insets[2].max(6.0), bottom.max(screen.min.y + insets[1] + 220.0)),
+                Pos2::new(screen.min.x + insets[0].max(6.0), top),
+                Pos2::new(screen.max.x - insets[2].max(6.0), bottom),
             )
         } else {
-            let w = (screen.width() * 0.38).clamp(250.0, 360.0);
-            let top = screen.min.y + insets[1].max(6.0) + 46.0;
-            let bottom = (screen.max.y - insets[3].max(8.0) - ime_h).max(top + 160.0);
+            let avail_w = (screen.width() - insets[0].max(6.0) - insets[2].max(6.0)).max(240.0);
+            let w = if scripts_expanded {
+                avail_w
+            } else {
+                (screen.width() * 0.38).clamp(250.0, 360.0)
+            };
+            let top = screen.min.y + insets[1].max(4.0) + if ime_open || scripts_expanded { 2.0 } else { 46.0 };
+            let bottom = if ime_open {
+                (screen.max.y - ime_h - 4.0).max(top + 84.0)
+            } else {
+                (screen.max.y - insets[3].max(8.0)).max(top + 160.0)
+            };
             Rect::from_min_max(
-                Pos2::new(screen.max.x - insets[2].max(8.0) - w, top),
-                Pos2::new(screen.max.x - insets[2].max(8.0), bottom),
+                Pos2::new(screen.max.x - insets[2].max(6.0) - w, top),
+                Pos2::new(screen.max.x - insets[2].max(6.0), bottom),
             )
         };
         let slide_off = if portrait {
@@ -2872,7 +2899,7 @@ impl Editor {
         };
 
         egui::Area::new(egui::Id::new("mobile_drawer_sheet"))
-            .order(egui::Order::Middle)
+            .order(if scripts_expanded || ime_open { egui::Order::Foreground } else { egui::Order::Middle })
             .fixed_pos(drawer_rect.min + slide_off)
             .interactable(self.mobile_ui.open_drawer.is_some())
             .show(ctx, |ui| {
@@ -2893,6 +2920,14 @@ impl Editor {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if icon_pill(ui, "x", 26.0, false, theme::TEXT, "Close").clicked() {
                                     self.mobile_ui.open_drawer = None;
+                                }
+                                if drawer == MobileDrawer::Scripts {
+                                    let icon = if self.mobile_ui.scripts_fullscreen { "minimize" } else { "maximize" };
+                                    let tip = if self.mobile_ui.scripts_fullscreen { "Restore Size" } else { "Fullscreen" };
+                                    if icon_pill(ui, icon, 26.0, self.mobile_ui.scripts_fullscreen, theme::TEXT, tip).clicked() {
+                                        android_bridge::haptic(HapticKind::Tick);
+                                        self.mobile_ui.scripts_fullscreen = !self.mobile_ui.scripts_fullscreen;
+                                    }
                                 }
                                 if matches!(drawer, MobileDrawer::Scripts | MobileDrawer::Output) {
                                     if icon_pill(ui, "keyboard", 26.0, false, theme::TEXT, "Show Keyboard").clicked() {
