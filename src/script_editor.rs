@@ -257,7 +257,121 @@ pub struct ScriptTabs {
     pub goto: HashMap<Ref, usize>,
 }
 
+#[derive(Clone, Copy)]
+pub enum ScriptMobileAction<'a> {
+    SelectAll,
+    Copy,
+    Cut,
+    Insert(&'a str),
+}
+
 impl Editor {
+    /// Touch-friendly Select All / Copy / Cut / Paste / snippet insert that operates
+    /// directly on the active script's `TextEditState` without dropping cursor focus.
+    pub fn script_mobile_action(
+        &mut self,
+        ctx: &egui::Context,
+        r: Ref,
+        action: ScriptMobileAction<'_>,
+    ) -> Option<String> {
+        let source = match self.game.doc.prop(r, "Source") {
+            Some(Variant::String(s)) => s,
+            _ => String::new(),
+        };
+        let editor_id = egui::Id::new(("script_text", r));
+        let buf = self.scripts.bufs.entry(r).or_insert_with(|| ScriptBuf {
+            text: source.clone(),
+            error: None,
+            checked: None,
+            edited: Instant::now(),
+            plugin_diags: Vec::new(),
+            plugin_checked: None,
+            completions: Vec::new(),
+        });
+        let chars: Vec<char> = buf.text.chars().collect();
+        let len = chars.len();
+        let mut st = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
+        let (lo, hi) = st
+            .cursor
+            .char_range()
+            .map(|cr| {
+                let a = cr.primary.index.0.min(len);
+                let b = cr.secondary.index.0.min(len);
+                (a.min(b), a.max(b))
+            })
+            .unwrap_or((len, len));
+
+        match action {
+            ScriptMobileAction::SelectAll => {
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(len),
+                )));
+                st.store(ctx, editor_id);
+                ctx.memory_mut(|m| m.request_focus(editor_id));
+                None
+            }
+            ScriptMobileAction::Copy => {
+                let copied: String = if lo < hi {
+                    chars[lo..hi].iter().collect()
+                } else {
+                    buf.text.clone()
+                };
+                ctx.memory_mut(|m| m.request_focus(editor_id));
+                (!copied.is_empty()).then_some(copied)
+            }
+            ScriptMobileAction::Cut => {
+                let (cut_lo, cut_hi) = if lo < hi { (lo, hi) } else { (0, len) };
+                if cut_lo == cut_hi {
+                    ctx.memory_mut(|m| m.request_focus(editor_id));
+                    return None;
+                }
+                let copied: String = chars[cut_lo..cut_hi].iter().collect();
+                let mut next: String = chars[..cut_lo].iter().collect();
+                next.extend(&chars[cut_hi..]);
+                buf.text = next.clone();
+                buf.edited = Instant::now();
+                buf.checked = None;
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(cut_lo),
+                )));
+                st.store(ctx, editor_id);
+                ctx.memory_mut(|m| m.request_focus(editor_id));
+                self.game.doc.set_props(
+                    "Edit script",
+                    vec![(r, rbx_dom_weak::ustr("Source"), Variant::String(next))],
+                    Some(format!("source:{r:?}")),
+                );
+                Some(copied)
+            }
+            ScriptMobileAction::Insert(ins) => {
+                if ins.is_empty() {
+                    ctx.memory_mut(|m| m.request_focus(editor_id));
+                    return None;
+                }
+                let ins_len = ins.chars().count();
+                let mut next: String = chars[..lo].iter().collect();
+                next.push_str(ins);
+                next.extend(&chars[hi..]);
+                let new_pos = lo + ins_len;
+                buf.text = next.clone();
+                buf.edited = Instant::now();
+                buf.checked = None;
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(new_pos),
+                )));
+                st.store(ctx, editor_id);
+                ctx.memory_mut(|m| m.request_focus(editor_id));
+                self.game.doc.set_props(
+                    "Edit script",
+                    vec![(r, rbx_dom_weak::ustr("Source"), Variant::String(next))],
+                    Some(format!("source:{r:?}")),
+                );
+                None
+            }
+        }
+    }
+
     pub fn script_title(&self, r: Ref) -> String {
         match self.game.doc.dom.get_by_ref(r) {
             Some(i) => i.name.clone(),

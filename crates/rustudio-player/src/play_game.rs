@@ -370,6 +370,7 @@ pub fn fire_gui_events(rt: &Runtime, events: Vec<rustudio_engine::gui::GuiEvent>
                 rustudio_engine::runtime::domains::gui_input::check_gui_state(lua, r);
             }
             GuiEvent::Scroll(r, d) => scroll_by(rt, r, d),
+            GuiEvent::TouchScroll(r, d) => scroll_direct(rt, r, d),
         }
     }
     rt.dispatch();
@@ -453,6 +454,20 @@ fn scroll_by(rt: &rustudio_engine::runtime::Runtime, r: Ref, d: [f32; 2]) {
         *s = SmoothScroll { pos: cur, vel: glam::Vec2::ZERO, target: cur, written: cur, acc: 0.0 };
     }
     s.target = (s.target + delta).clamp(glam::Vec2::ZERO, max);
+}
+
+fn scroll_direct(rt: &rustudio_engine::runtime::Runtime, r: Ref, d: [f32; 2]) {
+    let Some((cur, max)) = scroll_range(rt, r) else {
+        return;
+    };
+    let next = (cur + glam::Vec2::new(d[0], d[1]) * mech::GUI_SCROLL_PX_PER_POINT)
+        .clamp(glam::Vec2::ZERO, max);
+    scrolls_mut(&rt.lua).0.remove(&r);
+    if (next - cur).length_squared() > 1e-4 {
+        if let Ok(u) = rt.lua.create_userdata(rustudio_engine::ltypes::LVector2(next)) {
+            rt.set(r, "CanvasPosition", Value::UserData(u));
+        }
+    }
 }
 
 /// One frame of the gliding ScrollingFrames (`scroll_by`), in steps of

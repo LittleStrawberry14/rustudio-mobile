@@ -507,7 +507,12 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
         let view = ui.clip_rect();
         // Under the lines (they only sense hover), above nothing: the
         // scroll bar is added after and stays on top.
-        let resp = ui.interact(view, id, Sense::click_and_drag());
+        let log_sense = if cfg!(target_os = "android") {
+            Sense::click()
+        } else {
+            Sense::click_and_drag()
+        };
+        let resp = ui.interact(view, id, log_sense);
         let first = tops.partition_point(|&t| t <= viewport.min.y).saturating_sub(1);
         let last = tops.partition_point(|&t| t < viewport.max.y).min(shown.len());
         // Each drawn message: log index, its height, its top, where its text starts,

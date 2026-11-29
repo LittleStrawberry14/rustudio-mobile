@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.graphics.Insets;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,7 +21,9 @@ import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
@@ -34,6 +37,7 @@ import android.window.OnBackInvokedDispatcher;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -58,6 +62,8 @@ public class RustudioActivity extends NativeActivity {
 
     private ImeProxyView imeView;
     private OnBackInvokedCallback backCallback;
+    private ViewTreeObserver.OnGlobalLayoutListener layoutListener;
+    private int lastImeHeightPx = -1;
 
     /**
      * Tiny focusable overlay view that bridges Android's InputMethodManager
@@ -146,6 +152,29 @@ public class RustudioActivity extends NativeActivity {
             reportInsets(insets);
             return v.onApplyWindowInsets(insets);
         });
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            decor.setWindowInsetsAnimationCallback(
+                new WindowInsetsAnimation.Callback(
+                    WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE
+                ) {
+                    @Override
+                    public WindowInsets onProgress(
+                        WindowInsets insets,
+                        List<WindowInsetsAnimation> runningAnimations
+                    ) {
+                        reportInsets(insets);
+                        return insets;
+                    }
+
+                    @Override
+                    public void onEnd(WindowInsetsAnimation animation) {
+                        pollImeHeight();
+                    }
+                }
+            );
+        }
+        layoutListener = this::pollImeHeight;
+        decor.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backCallback = () -> {
@@ -164,6 +193,11 @@ public class RustudioActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        View decor = getWindow() != null ? getWindow().getDecorView() : null;
+        if (decor != null && layoutListener != null) {
+            decor.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+            layoutListener = null;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }
@@ -211,6 +245,40 @@ public class RustudioActivity extends NativeActivity {
         nativeOnTrimMemory(level);
     }
 
+    private int measureVisibleFrameImeHeight(View decor) {
+        if (decor == null) return 0;
+        int total = decor.getHeight();
+        if (total <= 0) return 0;
+        Rect vis = new Rect();
+        decor.getWindowVisibleDisplayFrame(vis);
+        int diff = total - vis.bottom;
+        return diff > (total / 7) ? diff : 0;
+    }
+
+    private void reportImeHeight(int heightPx) {
+        int clamped = Math.max(0, heightPx);
+        if (clamped != lastImeHeightPx) {
+            lastImeHeightPx = clamped;
+            nativeOnImeHeight(clamped);
+        }
+    }
+
+    private void pollImeHeight() {
+        View decor = getWindow() != null ? getWindow().getDecorView() : null;
+        if (decor == null) return;
+        int imeHeight = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsets insets = decor.getRootWindowInsets();
+            if (insets != null) {
+                imeHeight = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            }
+        }
+        if (imeHeight == 0) {
+            imeHeight = measureVisibleFrameImeHeight(decor);
+        }
+        reportImeHeight(imeHeight);
+    }
+
     private void reportInsets(WindowInsets insets) {
         int left = 0, top = 0, right = 0, bottom = 0;
         int imeHeight = 0;
@@ -231,8 +299,12 @@ public class RustudioActivity extends NativeActivity {
                 bottom = dc.getSafeInsetBottom();
             }
         }
+        if (imeHeight == 0) {
+            View decor = getWindow() != null ? getWindow().getDecorView() : null;
+            imeHeight = measureVisibleFrameImeHeight(decor);
+        }
         nativeOnSafeInsets(left, top, right, bottom);
-        nativeOnImeHeight(imeHeight);
+        reportImeHeight(imeHeight);
     }
 
     @SuppressWarnings("deprecation")
@@ -266,6 +338,14 @@ public class RustudioActivity extends NativeActivity {
                 imeView.requestFocus();
                 imm.showSoftInput(imeView, InputMethodManager.SHOW_IMPLICIT);
             }
+            View decor = getWindow() != null ? getWindow().getDecorView() : null;
+            if (decor != null) {
+                decor.postDelayed(() -> {
+                    decor.requestApplyInsets();
+                    pollImeHeight();
+                }, 150);
+                decor.postDelayed(this::pollImeHeight, 400);
+            }
         });
     }
 
@@ -277,6 +357,13 @@ public class RustudioActivity extends NativeActivity {
                 imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
             }
             applyImmersiveMode();
+            View decor = getWindow() != null ? getWindow().getDecorView() : null;
+            if (decor != null) {
+                decor.postDelayed(() -> {
+                    decor.requestApplyInsets();
+                    pollImeHeight();
+                }, 150);
+            }
         });
     }
 

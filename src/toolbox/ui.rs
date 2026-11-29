@@ -919,8 +919,13 @@ impl Editor {
         if !ui.is_rect_visible(r) {
             return;
         }
-        let resp = ui.interact(r, ui.id().with(("tbcard", id, small)), Sense::click_and_drag());
-        let hovered = resp.hovered() || resp.dragged() || self.toolbox.ui.force_hover == Some(id);
+        let mobile = rustudio_core::rustudio_settings::mobile_ui();
+        let resp = ui.interact(
+            r,
+            ui.id().with(("tbcard", id, small)),
+            if mobile { Sense::click() } else { Sense::click_and_drag() },
+        );
+        let hovered = (!mobile && resp.hovered()) || resp.dragged() || self.toolbox.ui.force_hover == Some(id);
         let thumb_r = Rect::from_min_size(r.min, Vec2::splat(cell));
         ui.painter().rect_filled(thumb_r, 6.0, if hovered { TILE_HOVER } else { TILE });
         self.paint_thumb(ui, id, thumb_r.shrink(cell * 0.06), thumbs::SIZE);
@@ -967,16 +972,25 @@ impl Editor {
             }
         }
         self.toolbox.ui.card_rects.push((id, resp.rect));
-        if resp.drag_started() {
+        if !mobile && resp.drag_started() {
             egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
         }
-        if resp.clicked() {
+        let clean_tap = !mobile
+            || ui.input(|i| {
+                i.pointer
+                    .press_origin()
+                    .zip(i.pointer.interact_pos())
+                    .is_none_or(|(a, b)| a.distance(b) < 8.0)
+            });
+        if resp.clicked() && clean_tap {
             cmds.push(Cmd::Insert(id));
         }
         if resp.secondary_clicked() {
             cmds.push(Cmd::Open(id));
         }
-        resp.on_hover_text_at_pointer(if a.kind_name().is_empty() { name } else { format!("{name}\n{}", a.kind_name()) });
+        if !mobile {
+            resp.on_hover_text_at_pointer(if a.kind_name().is_empty() { name } else { format!("{name}\n{}", a.kind_name()) });
+        }
     }
 
     /// One row of Studio's audio table: icon (music note / waveform, the
@@ -987,7 +1001,12 @@ impl Editor {
         if !ui.is_rect_visible(r) {
             return;
         }
-        let resp = ui.interact(r, ui.id().with(("tbaudiorow", id)), Sense::click_and_drag());
+        let mobile = rustudio_core::rustudio_settings::mobile_ui();
+        let resp = ui.interact(
+            r,
+            ui.id().with(("tbaudiorow", id)),
+            if mobile { Sense::click() } else { Sense::click_and_drag() },
+        );
         let bg = if resp.hovered() { TILE_HOVER } else if index % 2 == 0 { TILE } else { theme::PANEL };
         ui.painter().rect_filled(r, 0.0, bg);
         let cols = audio_cols(w);
@@ -1021,10 +1040,17 @@ impl Editor {
             }
         }
         self.toolbox.ui.card_rects.push((id, resp.rect));
-        if resp.drag_started() {
+        if !mobile && resp.drag_started() {
             egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
         }
-        if resp.clicked() && !pb.hovered() {
+        let clean_tap = !mobile
+            || ui.input(|i| {
+                i.pointer
+                    .press_origin()
+                    .zip(i.pointer.interact_pos())
+                    .is_none_or(|(a, b)| a.distance(b) < 8.0)
+            });
+        if resp.clicked() && clean_tap && !pb.hovered() {
             cmds.push(Cmd::Insert(id));
         }
         if resp.secondary_clicked() {
@@ -1475,7 +1501,12 @@ impl Editor {
                         if !ui.is_rect_visible(r) {
                             continue;
                         }
-                        let resp = ui.interact(r, ui.id().with(("tbsmall", id)), Sense::click_and_drag());
+                        let mobile = rustudio_core::rustudio_settings::mobile_ui();
+                        let resp = ui.interact(
+                            r,
+                            ui.id().with(("tbsmall", id)),
+                            if mobile { Sense::click() } else { Sense::click_and_drag() },
+                        );
                         let tr = Rect::from_min_size(r.min, Vec2::splat(cell));
                         ui.painter().rect_filled(tr, 4.0, if resp.hovered() { TILE_HOVER } else { TILE });
                         if kind == Kind::Model && a.has_scripts {
@@ -1495,10 +1526,17 @@ impl Editor {
                             ui.painter().rect_stroke(r.expand(1.0), 4.0, Stroke::new(1.0, theme::TEXT_DIM), StrokeKind::Outside);
                         }
                         self.toolbox.ui.card_rects.push((id, resp.rect));
-                        if resp.drag_started() {
+                        if !mobile && resp.drag_started() {
                             egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
                         }
-                        if resp.clicked() {
+                        let clean_tap = !mobile
+                            || ui.input(|i| {
+                                i.pointer
+                                    .press_origin()
+                                    .zip(i.pointer.interact_pos())
+                                    .is_none_or(|(a, b)| a.distance(b) < 8.0)
+                            });
+                        if resp.clicked() && clean_tap {
                             cmds.push(Cmd::Insert(id));
                         }
                         let tip = format!("{}\n{} · {}", a.name, kind.noun(), id);

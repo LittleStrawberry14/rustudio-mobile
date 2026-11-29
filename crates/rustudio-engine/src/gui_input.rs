@@ -1889,7 +1889,7 @@ impl Gui {
     pub fn sinks_touch_at(&self, p: Pos2) -> bool {
         let p = self.pointer_map.map_or(p, |m| m * p);
         self.hits.iter().rev().any(|h| {
-            h.sink
+            (h.sink || h.scrolling)
                 && point_in_quad(&h.quad, p)
                 && h.clip.is_none_or(|c| point_in_quad(&c, p))
         })
@@ -1962,6 +1962,26 @@ impl Gui {
                 Vec::new()
             };
             let top = under.iter().rev().find(|h| h.sink).cloned();
+            let top_scroll = under
+                .iter()
+                .rev()
+                .find(|h| {
+                    h.scrolling
+                        && self.layout.get(&h.r).is_none_or(|b| {
+                            let win = b.window.unwrap_or(b.size);
+                            b.canvas.is_none_or(|c| c[0] > win[0] + 1.0 || c[1] > win[1] + 1.0)
+                        })
+                })
+                .or_else(|| under.iter().rev().find(|h| h.scrolling))
+                .cloned();
+            // Stop GUI input dispatch at the topmost sinking/scrolling element so overlays
+            // (e.g., Roblox SettingsHub, modal frames, ScrollingFrames) never leak touches
+            // through to TouchGui / DynamicThumbstick underneath.
+            let sink_start = under
+                .iter()
+                .rposition(|h| h.sink || h.scrolling)
+                .unwrap_or(0);
+            let visible_under = &under[sink_start..];
             let (x, y) = gui_xy(p);
             let input = GuiArg::Touch {
                 id,
@@ -1972,7 +1992,37 @@ impl Gui {
             match phase {
                 0 => {
                     // Began
-                    let hit_sink = top.is_some();
+                    let mut thumb_grab = false;
+                    if let Some(sf) = &top_scroll {
+                        let max_x = sf.quad.iter().map(|q| q.x).fold(f32::NEG_INFINITY, f32::max);
+                        let max_y = sf.quad.iter().map(|q| q.y).fold(f32::NEG_INFINITY, f32::max);
+                        let mode = if let Some(b) = self.layout.get(&sf.r) {
+                            let win = b.window.unwrap_or(b.size);
+                            let canvas = b.canvas.unwrap_or(win);
+                            if canvas[1] > win[1] + 1.0 && p.x >= max_x - 24.0 {
+                                thumb_grab = true;
+                                TouchScrollMode::ThumbY((canvas[1] / win[1].max(1.0)).clamp(1.0, 20.0))
+                            } else if canvas[0] > win[0] + 1.0 && p.y >= max_y - 24.0 {
+                                thumb_grab = true;
+                                TouchScrollMode::ThumbX((canvas[0] / win[0].max(1.0)).clamp(1.0, 20.0))
+                            } else {
+                                TouchScrollMode::Content
+                            }
+                        } else {
+                            TouchScrollMode::Content
+                        };
+                        self.touch_scroll.insert(
+                            id,
+                            TouchScroll {
+                                sf: sf.r,
+                                start: p,
+                                last: p,
+                                dragging: thumb_grab,
+                                mode,
+                            },
+                        );
+                    }
+                    let hit_sink = top.is_some() || top_scroll.is_some();
                     any_sink |= hit_sink;
                     if let Some(f) = self
                         .focus
@@ -1989,37 +2039,39 @@ impl Gui {
                         self.tb_selecting = None;
                         self.tb_held_key = None;
                     }
-                    for h in &under {
+                    for h in visible_under {
                         self.events
                             .push(GuiEvent::Fire(h.r, "InputBegan", vec![input.clone()]));
                     }
-                    if let Some(t) = &top {
-                        self.touch_pressed.insert(id, (t.r, t.button));
-                        super::share().pressed = Some(t.r);
-                        self.events.push(GuiEvent::GuiStateChanged(t.r));
-                        if t.button {
-                            self.events.push(GuiEvent::Fire(
-                                t.r,
-                                "MouseButton1Down",
-                                vec![GuiArg::Num(x as f64), GuiArg::Num(y as f64)],
-                            ));
-                        }
-                        if t.textbox {
-                            let now_s = ui_time(ctx);
-                            let click_pos = self.textbox_pos_from_screen(t.r, p);
-                            self.tb_blink = now_s;
-                            if self.focus != Some(t.r) {
-                                self.focus = Some(t.r);
-                                let pos = click_pos.unwrap_or(1);
-                                self.tb_cursor = pos as i32;
-                                self.tb_sel = -1;
-                                self.tb_held_key = None;
-                                let mut sh = super::share();
-                                sh.tb_focus_click = click_pos.map(|cp| (t.r, cp));
-                                sh.focus_events.push((t.r, true, false, Some((1, x, y))));
-                                sh.focus = Some(t.r);
-                                sh.tb_cursor.insert(t.r, self.tb_cursor);
-                                sh.tb_sel.insert(t.r, -1);
+                    if !thumb_grab {
+                        if let Some(t) = &top {
+                            self.touch_pressed.insert(id, (t.r, t.button));
+                            super::share().pressed = Some(t.r);
+                            self.events.push(GuiEvent::GuiStateChanged(t.r));
+                            if t.button {
+                                self.events.push(GuiEvent::Fire(
+                                    t.r,
+                                    "MouseButton1Down",
+                                    vec![GuiArg::Num(x as f64), GuiArg::Num(y as f64)],
+                                ));
+                            }
+                            if t.textbox {
+                                let now_s = ui_time(ctx);
+                                let click_pos = self.textbox_pos_from_screen(t.r, p);
+                                self.tb_blink = now_s;
+                                if self.focus != Some(t.r) {
+                                    self.focus = Some(t.r);
+                                    let pos = click_pos.unwrap_or(1);
+                                    self.tb_cursor = pos as i32;
+                                    self.tb_sel = -1;
+                                    self.tb_held_key = None;
+                                    let mut sh = super::share();
+                                    sh.tb_focus_click = click_pos.map(|cp| (t.r, cp));
+                                    sh.focus_events.push((t.r, true, false, Some((1, x, y))));
+                                    sh.focus = Some(t.r);
+                                    sh.tb_cursor.insert(t.r, self.tb_cursor);
+                                    sh.tb_sel.insert(t.r, -1);
+                                }
                             }
                         }
                     }
@@ -2027,11 +2079,61 @@ impl Gui {
                 }
                 1 => {
                     // Moved
+                    let mut scroll_delta: Option<(Ref, [f32; 2])> = None;
+                    let mut cancel_press = false;
+                    let mut scrolling_now = false;
+                    if let Some(ts) = self.touch_scroll.get_mut(&id) {
+                        scrolling_now = true;
+                        let step = p - ts.last;
+                        match ts.mode {
+                            TouchScrollMode::ThumbY(ratio) => {
+                                if step.y.abs() > 0.01 {
+                                    scroll_delta = Some((ts.sf, [0.0, step.y * ratio]));
+                                }
+                                ts.dragging = true;
+                            }
+                            TouchScrollMode::ThumbX(ratio) => {
+                                if step.x.abs() > 0.01 {
+                                    scroll_delta = Some((ts.sf, [step.x * ratio, 0.0]));
+                                }
+                                ts.dragging = true;
+                            }
+                            TouchScrollMode::Content => {
+                                if !ts.dragging {
+                                    let total = p - ts.start;
+                                    if total.length() >= 6.0 {
+                                        ts.dragging = true;
+                                        cancel_press = true;
+                                        scroll_delta = Some((ts.sf, [-total.x, -total.y]));
+                                    }
+                                } else if step.x.abs() > 0.01 || step.y.abs() > 0.01 {
+                                    scroll_delta = Some((ts.sf, [-step.x, -step.y]));
+                                }
+                            }
+                        }
+                        ts.last = p;
+                    }
+                    if cancel_press {
+                        if let Some((pr, _)) = self.touch_pressed.remove(&id) {
+                            if self.touch_pressed.is_empty() {
+                                super::share().pressed = None;
+                            }
+                            self.events.push(GuiEvent::GuiStateChanged(pr));
+                            self.events.push(GuiEvent::Fire(
+                                pr,
+                                "InputEnded",
+                                vec![GuiArg::Touch { id, state: 2, x, y }],
+                            ));
+                        }
+                    }
+                    if let Some((sf, d)) = scroll_delta {
+                        self.events.push(GuiEvent::TouchScroll(sf, d));
+                    }
                     let pressed_r = self.touch_pressed.get(&id).map(|&(r, _)| r);
-                    let hit_sink = pressed_r.is_some() || top.is_some();
+                    let hit_sink = pressed_r.is_some() || top.is_some() || scrolling_now;
                     any_sink |= hit_sink;
                     let mut fired_pressed = false;
-                    for h in &under {
+                    for h in visible_under {
                         if Some(h.r) == pressed_r {
                             fired_pressed = true;
                         }
@@ -2048,13 +2150,15 @@ impl Gui {
                 }
                 _ => {
                     // Ended / Cancelled
+                    let scroll_entry = self.touch_scroll.remove(&id);
+                    let was_scrolling = scroll_entry.is_some_and(|s| s.dragging);
                     let pressed_entry = self.touch_pressed.remove(&id);
                     let pressed_r = pressed_entry.map(|(r, _)| r);
                     let pressed_is_button = pressed_entry.is_some_and(|(_, b)| b);
-                    let hit_sink = pressed_r.is_some() || top.is_some();
+                    let hit_sink = pressed_r.is_some() || top.is_some() || scroll_entry.is_some();
                     any_sink |= hit_sink;
                     let mut fired_pressed = false;
-                    for h in &under {
+                    for h in visible_under {
                         if Some(h.r) == pressed_r {
                             fired_pressed = true;
                         }
@@ -2070,7 +2174,7 @@ impl Gui {
                             super::share().pressed = None;
                         }
                         self.events.push(GuiEvent::GuiStateChanged(pr));
-                        if pressed_is_button || self.hits.iter().any(|h| h.r == pr && h.button) {
+                        if !was_scrolling && (pressed_is_button || self.hits.iter().any(|h| h.r == pr && h.button)) {
                             self.events.push(GuiEvent::Fire(
                                 pr,
                                 "MouseButton1Up",
@@ -2091,7 +2195,7 @@ impl Gui {
                 }
             }
         }
-        self.last_over_sink = any_sink || !self.touch_pressed.is_empty();
+        self.last_over_sink = any_sink || !self.touch_pressed.is_empty() || !self.touch_scroll.is_empty();
         results
     }
 

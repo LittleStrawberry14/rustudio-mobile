@@ -231,6 +231,24 @@ pub enum GuiEvent {
     GuiStateChanged(Ref),
     /// ScrollingFrame.CanvasPosition moved by the wheel (pixels).
     Scroll(Ref, [f32; 2]),
+    /// ScrollingFrame.CanvasPosition dragged directly by a touch finger (pixels).
+    TouchScroll(Ref, [f32; 2]),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TouchScrollMode {
+    Content,
+    ThumbY(f32),
+    ThumbX(f32),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TouchScroll {
+    pub sf: Ref,
+    pub start: Pos2,
+    pub last: Pos2,
+    pub dragging: bool,
+    pub mode: TouchScrollMode,
 }
 
 #[derive(Debug, Clone)]
@@ -438,6 +456,8 @@ pub struct Gui {
     pub touch_id: Option<u32>,
     /// Per-finger pressed GUI target `(ref, is_button)` for real multi-touch input (`Gui::input_touches`).
     pub(crate) touch_pressed: HashMap<u32, (Ref, bool)>,
+    /// Per-finger active touch-scroll state on a `ScrollingFrame` (`Gui::input_touches`).
+    pub(crate) touch_scroll: HashMap<u32, TouchScroll>,
     /// The inset input positions are measured below (InputObject.Position,
     /// MouseEnter's x, y): None, the game's top bar (GUI_TOP_INSET); a
     /// plugin widget's or the edit viewport's CoreGui: 0.

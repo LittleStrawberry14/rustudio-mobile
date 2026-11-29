@@ -2929,6 +2929,22 @@ impl Editor {
                                         self.mobile_ui.scripts_fullscreen = !self.mobile_ui.scripts_fullscreen;
                                     }
                                 }
+                                if drawer == MobileDrawer::Output {
+                                    if icon_pill(ui, "copy", 26.0, false, theme::TEXT, "Copy Output").clicked() {
+                                        let text: String = self
+                                            .game
+                                            .log
+                                            .iter()
+                                            .map(|l| l.text.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        if !text.is_empty() {
+                                            android_bridge::haptic(HapticKind::Click);
+                                            android_bridge::clipboard_set(&text);
+                                            ctx.copy_text(text);
+                                        }
+                                    }
+                                }
                                 if matches!(drawer, MobileDrawer::Scripts | MobileDrawer::Output) {
                                     if icon_pill(ui, "keyboard", 26.0, false, theme::TEXT, "Show Keyboard").clicked() {
                                         android_bridge::show_keyboard_now();
@@ -3321,23 +3337,96 @@ impl Editor {
             }
         }
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(3.0, 2.0);
-            for (lbl, txt) in [
-                ("Tab", "\t"),
-                ("()", "()"),
-                ("{}", "{}"),
-                ("\"\"", "\"\""),
-                ("=", " = "),
-                (":", ":"),
-                ("local", "local "),
-                ("end", "end\n"),
-            ] {
-                if ui.small_button(lbl).clicked() {
-                    android_bridge::push_ime_text(txt.to_string());
-                }
-            }
-        });
+        egui::ScrollArea::horizontal()
+            .id_salt("mobile_script_toolbar")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                    let active = self.mobile_ui.active_script;
+                    let clip_btn = |ui: &mut egui::Ui, lbl: &str| {
+                        ui.add(
+                            egui::Button::new(RichText::new(lbl).size(11.0).color(theme::TEXT).strong())
+                                .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 18))
+                                .corner_radius(6.0),
+                        )
+                        .clicked()
+                    };
+                    if clip_btn(ui, "All") {
+                        if let Some(r) = active {
+                            android_bridge::haptic(HapticKind::Tick);
+                            self.script_mobile_action(
+                                ui.ctx(),
+                                r,
+                                crate::script_editor::ScriptMobileAction::SelectAll,
+                            );
+                        }
+                    }
+                    if clip_btn(ui, "Copy") {
+                        if let Some(r) = active {
+                            if let Some(txt) = self.script_mobile_action(
+                                ui.ctx(),
+                                r,
+                                crate::script_editor::ScriptMobileAction::Copy,
+                            ) {
+                                android_bridge::haptic(HapticKind::Click);
+                                android_bridge::clipboard_set(&txt);
+                                ui.ctx().copy_text(txt);
+                            }
+                        }
+                    }
+                    if clip_btn(ui, "Cut") {
+                        if let Some(r) = active {
+                            if let Some(txt) = self.script_mobile_action(
+                                ui.ctx(),
+                                r,
+                                crate::script_editor::ScriptMobileAction::Cut,
+                            ) {
+                                android_bridge::haptic(HapticKind::Click);
+                                android_bridge::clipboard_set(&txt);
+                                ui.ctx().copy_text(txt);
+                            }
+                        }
+                    }
+                    if clip_btn(ui, "Paste") {
+                        if let Some(r) = active {
+                            if let Some(clip) = android_bridge::clipboard_get() {
+                                if !clip.is_empty() {
+                                    android_bridge::haptic(HapticKind::Click);
+                                    self.script_mobile_action(
+                                        ui.ctx(),
+                                        r,
+                                        crate::script_editor::ScriptMobileAction::Insert(&clip),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    ui.separator();
+                    for (lbl, txt) in [
+                        ("Tab", "\t"),
+                        ("()", "()"),
+                        ("{}", "{}"),
+                        ("\"\"", "\"\""),
+                        ("=", " = "),
+                        (":", ":"),
+                        ("local", "local "),
+                        ("end", "end\n"),
+                    ] {
+                        if ui.small_button(lbl).clicked() {
+                            if let Some(r) = active {
+                                self.script_mobile_action(
+                                    ui.ctx(),
+                                    r,
+                                    crate::script_editor::ScriptMobileAction::Insert(txt),
+                                );
+                            } else {
+                                android_bridge::push_ime_text(txt.to_string());
+                            }
+                        }
+                    }
+                });
+            });
         ui.separator();
 
         if let Some(r) = self.mobile_ui.active_script {
