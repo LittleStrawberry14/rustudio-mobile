@@ -162,7 +162,7 @@ impl Editor {
                     save,
                 } => {
                     let Some(pid) = plugin_id else { continue };
-                    let mut d = rfd::AsyncFileDialog::new().set_title(title);
+                    let mut d = crate::file_dialog::FileDialog::new().set_title(title);
                     if let Some(name) = default_name {
                         d = d.set_file_name(name);
                     }

@@ -7,13 +7,51 @@
 //! rustudio-account uses.
 
 use std::path::PathBuf;
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
+
+#[cfg(target_os = "android")]
+static ANDROID_DIRS: OnceLock<(PathBuf, Option<PathBuf>)> = OnceLock::new();
+
+/// Called once at startup from `android_main` with the app's private internal
+/// files directory and optional external files directory.
+pub fn set_android_dirs(internal: PathBuf, external: Option<PathBuf>) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = ANDROID_DIRS.set((internal, external));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (internal, external);
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn android_internal_dir() -> PathBuf {
+    ANDROID_DIRS
+        .get()
+        .map(|(i, _)| i.clone())
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(target_os = "android")]
+pub fn android_external_dir() -> PathBuf {
+    ANDROID_DIRS
+        .get()
+        .and_then(|(_, e)| e.clone())
+        .unwrap_or_else(android_internal_dir)
+}
 
 /// The user's home folder ("." when it can't be found).
 pub fn home() -> PathBuf {
-    #[cfg(unix)]
+    #[cfg(target_os = "android")]
+    return android_internal_dir();
+    #[cfg(all(unix, not(target_os = "android")))]
     let home = std::env::var_os("HOME").map(PathBuf::from);
     #[cfg(not(unix))]
     let home = dirs::home_dir();
+    #[cfg(not(target_os = "android"))]
     home.unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -101,6 +139,17 @@ pub fn windows_studio_install() -> Option<PathBuf> {
 /// `Contents/Resources`, in `../share/rustudio` (an install prefix), else the
 /// source tree it was built from (`cargo run`).
 pub fn resource(name: &str) -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        let p = android_internal_dir().join("resources").join(name);
+        if p.is_file() {
+            return p;
+        }
+        let p2 = android_internal_dir().join(name);
+        if p2.is_file() {
+            return p2;
+        }
+    }
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|e| e.canonicalize().ok())

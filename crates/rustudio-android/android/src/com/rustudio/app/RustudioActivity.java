@@ -1,0 +1,456 @@
+package com.rustudio.app;
+
+import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.database.Cursor;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+import android.provider.OpenableColumns;
+import android.text.InputType;
+import android.view.DisplayCutout;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.FrameLayout;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+public class RustudioActivity extends NativeActivity {
+    private static final int REQ_SAF_OPEN = 4101;
+    private static final int REQ_SAF_SAVE = 4102;
+
+    static {
+        System.loadLibrary("c++_shared");
+        System.loadLibrary("rustudio_android");
+    }
+
+    private static native void nativeOnImeText(String text);
+    private static native void nativeOnImeKey(int keyCode);
+    private static native void nativeOnImeHeight(int heightPx);
+    private static native void nativeOnSafeInsets(int left, int top, int right, int bottom);
+    private static native boolean nativeOnBackPressed();
+    private static native void nativeOnTrimMemory(int level);
+    private static native void nativeOnSafResult(int reqCode, String path);
+    private static native void nativeOnLifecyclePaused(boolean paused);
+
+    private ImeProxyView imeView;
+    private OnBackInvokedCallback backCallback;
+
+    /**
+     * Tiny focusable overlay view that bridges Android's InputMethodManager
+     * directly into Rust/egui without disturbing NativeActivity's ANativeWindow.
+     */
+    private static final class ImeProxyView extends View {
+        ImeProxyView(Context context) {
+            super(context);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+        }
+
+        @Override
+        public boolean onCheckIsTextEditor() {
+            return true;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            return new BaseInputConnection(this, false) {
+                @Override
+                public boolean commitText(CharSequence text, int newCursorPosition) {
+                    if (text != null && text.length() > 0) {
+                        nativeOnImeText(text.toString());
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    for (int i = 0; i < beforeLength; i++) {
+                        nativeOnImeKey(KeyEvent.KEYCODE_DEL);
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean sendKeyEvent(KeyEvent event) {
+                    if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                        int code = event.getKeyCode();
+                        if (code == KeyEvent.KEYCODE_DEL
+                            || code == KeyEvent.KEYCODE_ENTER
+                            || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+                            || code == KeyEvent.KEYCODE_TAB
+                            || code == KeyEvent.KEYCODE_ESCAPE
+                            || code == KeyEvent.KEYCODE_DPAD_LEFT
+                            || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                            || code == KeyEvent.KEYCODE_DPAD_UP
+                            || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                            nativeOnImeKey(code);
+                            return true;
+                        }
+                        int ch = event.getUnicodeChar();
+                        if (ch > 0 && !Character.isISOControl(ch)) {
+                            nativeOnImeText(new String(Character.toChars(ch)));
+                            return true;
+                        }
+                    }
+                    return super.sendKeyEvent(event);
+                }
+            };
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
+
+        // Attach the 1x1 invisible IME proxy view so showSoftInput always succeeds.
+        imeView = new ImeProxyView(this);
+        addContentView(imeView, new FrameLayout.LayoutParams(1, 1));
+
+        View decor = getWindow().getDecorView();
+        decor.setOnApplyWindowInsetsListener((v, insets) -> {
+            reportInsets(insets);
+            return v.onApplyWindowInsets(insets);
+        });
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backCallback = () -> {
+                if (!nativeOnBackPressed()) {
+                    moveTaskToBack(true);
+                }
+            };
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                backCallback
+            );
+        }
+
+        applyImmersiveMode();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveMode();
+            View decor = getWindow().getDecorView();
+            if (decor != null) {
+                WindowInsets insets = decor.getRootWindowInsets();
+                if (insets != null) {
+                    reportInsets(insets);
+                }
+            }
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (!nativeOnBackPressed()) {
+            moveTaskToBack(true);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        nativeOnLifecyclePaused(true);
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        nativeOnLifecyclePaused(false);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        nativeOnTrimMemory(level);
+    }
+
+    private void reportInsets(WindowInsets insets) {
+        int left = 0, top = 0, right = 0, bottom = 0;
+        int imeHeight = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Insets cutout = insets.getInsets(WindowInsets.Type.displayCutout());
+            left = cutout.left;
+            top = cutout.top;
+            right = cutout.right;
+            bottom = cutout.bottom;
+            Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            imeHeight = ime.bottom;
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            DisplayCutout dc = insets.getDisplayCutout();
+            if (dc != null) {
+                left = dc.getSafeInsetLeft();
+                top = dc.getSafeInsetTop();
+                right = dc.getSafeInsetRight();
+                bottom = dc.getSafeInsetBottom();
+            }
+        }
+        nativeOnSafeInsets(left, top, right, bottom);
+        nativeOnImeHeight(imeHeight);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyImmersiveMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                controller.setSystemBarsBehavior(
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                );
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+            );
+        }
+    }
+
+    public void showSoftKeyboard() {
+        runOnUiThread(() -> {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && imeView != null) {
+                imeView.requestFocus();
+                imm.showSoftInput(imeView, InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
+    }
+
+    public void hideSoftKeyboard() {
+        runOnUiThread(() -> {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            View target = imeView != null ? imeView : getWindow().getDecorView();
+            if (imm != null && target != null) {
+                imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
+            }
+            applyImmersiveMode();
+        });
+    }
+
+    public void setOrientationMode(int mode) {
+        runOnUiThread(() -> {
+            int req = ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
+            if (mode == 1) {
+                req = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            } else if (mode == 2) {
+                req = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+            }
+            setRequestedOrientation(req);
+        });
+    }
+
+    public void setClipboardText(String text) {
+        runOnUiThread(() -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("RusTudio", text != null ? text : ""));
+            }
+        });
+    }
+
+    public String getClipboardText() {
+        AtomicReference<String> out = new AtomicReference<>("");
+        CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip()) {
+                    ClipData clip = cm.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        CharSequence cs = clip.getItemAt(0).coerceToText(this);
+                        if (cs != null) {
+                            out.set(cs.toString());
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(250, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return out.get();
+    }
+
+    public void openDocumentPicker() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            try {
+                startActivityForResult(intent, REQ_SAF_OPEN);
+            } catch (Throwable ignored) {
+                nativeOnSafResult(REQ_SAF_OPEN, "");
+            }
+        });
+    }
+
+    public void openUrl(String url) {
+        if (url == null || url.isEmpty()) return;
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    public void performHaptic(int kind) {
+        try {
+            Vibrator vib;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                vib = vm != null ? vm.getDefaultVibrator() : null;
+            } else {
+                vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vib == null || !vib.hasVibrator()) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                int effect;
+                if (kind == 0) {
+                    effect = VibrationEffect.EFFECT_TICK;
+                } else if (kind == 2) {
+                    effect = VibrationEffect.EFFECT_HEAVY_CLICK;
+                } else if (kind == 3) {
+                    effect = VibrationEffect.EFFECT_DOUBLE_CLICK;
+                } else {
+                    effect = VibrationEffect.EFFECT_CLICK;
+                }
+                vib.vibrate(VibrationEffect.createPredefined(effect));
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                long ms = kind == 0 ? 10L : (kind == 2 ? 28L : 16L);
+                int amp = kind == 0 ? 70 : (kind == 2 ? 210 : 140);
+                vib.vibrate(VibrationEffect.createOneShot(ms, amp));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void shareText(String title, String text) {
+        if (text == null || text.isEmpty()) return;
+        runOnUiThread(() -> {
+            try {
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("text/plain");
+                if (title != null && !title.isEmpty()) {
+                    send.putExtra(Intent.EXTRA_SUBJECT, title);
+                }
+                send.putExtra(Intent.EXTRA_TEXT, text);
+                Intent chooser = Intent.createChooser(send, title != null && !title.isEmpty() ? title : "Share RusTudio Layout");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(chooser);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SAF_OPEN) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                nativeOnSafResult(REQ_SAF_OPEN, "");
+                return;
+            }
+            Uri uri = data.getData();
+            String copied = copyUriToPickedCache(uri);
+            nativeOnSafResult(REQ_SAF_OPEN, copied != null ? copied : "");
+        }
+    }
+
+    private String copyUriToPickedCache(Uri uri) {
+        String name = "picked_file";
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.isEmpty()) {
+                        name = n.replace('/', '_');
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        File dir = new File(getExternalFilesDir(null) != null ? getExternalFilesDir(null) : getFilesDir(), "Picked");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        File out = new File(dir, name);
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             FileOutputStream fos = new FileOutputStream(out)) {
+            if (in == null) {
+                return null;
+            }
+            byte[] buf = new byte[65536];
+            int r;
+            while ((r = in.read(buf)) != -1) {
+                fos.write(buf, 0, r);
+            }
+            return out.getAbsolutePath();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+}

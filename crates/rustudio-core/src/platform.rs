@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// This process's resident memory in bytes, where the system tells it.
 pub fn resident_bytes() -> Option<u64> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let pages: u64 = std::fs::read_to_string("/proc/self/statm").ok()?.split_whitespace().nth(1)?.parse().ok()?;
         // SAFETY: sysconf has no preconditions.
@@ -58,7 +58,26 @@ pub fn resident_bytes() -> Option<u64> {
                 .then_some(pmc.working_set_size as u64)
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
+/// Total physical RAM in bytes, where the OS reports it.
+pub fn total_ram_bytes() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        std::fs::read_to_string("/proc/meminfo").ok().and_then(|info| {
+            info.lines().find_map(|line| {
+                line.strip_prefix("MemTotal:")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .map(|kib| kib.saturating_mul(1024))
+            })
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         None
     }
@@ -87,7 +106,7 @@ pub fn low_memory() -> bool {
             ok != 0 && low != 0
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // MemAvailable includes reclaimable caches and is reported in KiB.
         std::fs::read_to_string("/proc/meminfo")
@@ -99,7 +118,7 @@ pub fn low_memory() -> bool {
             })
             .is_some_and(|available| available < 256 * 1024)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     {
         false
     }
@@ -107,7 +126,7 @@ pub fn low_memory() -> bool {
 
 /// The 1-minute load average as text, "?" where unknown.
 pub fn load_average() -> String {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     {
         let mut l = [0f64; 1];
         // SAFETY: getloadavg writes at most the one entry asked for.
@@ -208,6 +227,13 @@ fn trash_item(path: &Path) -> Result<Option<std::path::PathBuf>, String> {
 pub fn fallback_font_files() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
         &["/System/Library/Fonts/Apple Symbols.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"]
+    } else if cfg!(target_os = "android") {
+        &[
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+            "/system/fonts/Roboto-Regular.ttf",
+            "/system/fonts/DroidSansFallback.ttf",
+        ]
     } else {
         &[
             "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",

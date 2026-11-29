@@ -1283,6 +1283,31 @@ fn public_prefetch_inner(id: u64) -> Fetch {
     Fetch::Pending
 }
 
+/// Bounded worker pool for `rbxthumb://` and `MarketplaceService:GetProductInfo`
+/// HTTP fetches so opening a place with hundreds of thumbnails or badges never
+/// spawns hundreds of concurrent OS threads / TLS stacks.
+fn spawn_meta_fetch(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static POOL: LazyLock<Mutex<Sender<Job>>> = LazyLock::new(|| {
+        let (tx, rx) = channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        for i in 0..4 {
+            let rx = rx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("asset-meta-{i}"))
+                .spawn(move || loop {
+                    let next = rx.lock().ok().and_then(|r| r.recv().ok());
+                    let Some(job) = next else { return };
+                    job();
+                });
+        }
+        Mutex::new(tx)
+    });
+    if let Ok(tx) = POOL.lock() {
+        let _ = tx.send(Box::new(job));
+    }
+}
+
 /// Fetches a `rbxthumb://type=...&id=...&w=...&h=...` image via Roblox's
 /// public thumbnails v1 API, cached in memory and under `cache_dir()/thumbs/`.
 fn fetch_rbxthumb(uri: &str) -> Fetch {
@@ -1361,7 +1386,7 @@ fn fetch_rbxthumb(uri: &str) -> Fetch {
         _ => return Fetch::Unavailable(format!("unsupported rbxthumb type '{kind}'")),
     };
     map.insert(key.clone(), None);
-    std::thread::spawn(move || {
+    spawn_meta_fetch(move || {
         let r = (|| -> Result<Arc<Vec<u8>>, String> {
             let agent = rustudio_account::api::agent();
             let mut resp = agent.get(&api_url).call().map_err(|e| e.to_string())?;
@@ -1427,7 +1452,7 @@ pub fn product_info(id: u64, kind: &str) -> Fetch {
         _ => return Fetch::Ready(Arc::new(b"{}".to_vec())),
     };
     map.insert(key.clone(), None);
-    std::thread::spawn(move || {
+    spawn_meta_fetch(move || {
         let r = (|| {
             let mut r = rustudio_account::api::agent()
                 .get(&url)

@@ -225,7 +225,7 @@ impl Editor {
     }
 
     pub fn asset_manager_open_import(&mut self) {
-        let d = rfd::AsyncFileDialog::new()
+        let d = crate::file_dialog::FileDialog::new()
             .set_title("Import Assets")
             .add_filter(
                 "All Supported Assets",

@@ -3954,6 +3954,7 @@ fn newindex_routed(
             let s = match &value {
                 Value::String(s) => s.to_str()?.to_string(),
                 Value::Number(n) => n.to_string(),
+                Value::Integer(n) => n.to_string(),
                 _ => return Err(bad_assign("Name", "string", &value)),
             };
             let pname = Value::String(lua.create_string("Name")?);

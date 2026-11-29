@@ -4,7 +4,7 @@
 //! over a channel and are polled each frame. The cookie never reaches this
 //! module: it stays inside rustudio_account's Session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -64,7 +64,7 @@ pub struct Account {
     changed: bool,
     heads: HashMap<u64, egui::TextureHandle>,
     head_images: Vec<(u64, egui::ColorImage)>,
-    heads_asked: HashSet<u64>,
+    heads_asked: HashMap<u64, std::time::Instant>,
     adding_pending: bool,
     /// A Quick Sign-in in progress (Sign in with your browser).
     pub quick: Option<QuickView>,
@@ -111,7 +111,7 @@ impl Account {
             changed: false,
             heads: HashMap::new(),
             head_images: Vec::new(),
-            heads_asked: HashSet::new(),
+            heads_asked: HashMap::new(),
             adding_pending: false,
             quick: None,
         }
@@ -562,28 +562,49 @@ impl Account {
     }
 
     /// Fetches headshots for the saved accounts not asked for yet, and turns
-    /// fetched ones into textures.
+    /// fetched ones into textures. Retries failed/pending fetches after a brief
+    /// cooldown and wakes the UI immediately when images arrive.
     pub fn heads(&mut self, ctx: &egui::Context) {
         for (id, img) in std::mem::take(&mut self.head_images) {
             let t = ctx.load_texture(format!("account-head-{id}"), img, egui::TextureOptions::LINEAR);
             self.heads.insert(id, t);
+            self.heads_asked.remove(&id);
         }
+        let now = std::time::Instant::now();
+        let retry_after = std::time::Duration::from_secs(8);
         let user = self.user;
         let mut ids: Vec<u64> = self.config().accounts.iter().map(|a| a.id).chain(user).collect();
-        ids.retain(|i| !self.heads_asked.contains(i));
+        ids.retain(|i| {
+            !self.heads.contains_key(i)
+                && self.heads_asked.get(i).is_none_or(|t| now.duration_since(*t) >= retry_after)
+        });
         ids.dedup();
         if ids.is_empty() {
             return;
         }
-        self.heads_asked.extend(ids.iter().copied());
+        for &id in &ids {
+            self.heads_asked.insert(id, now);
+        }
         let tx = self.tx.clone();
+        let wake = ctx.clone();
         std::thread::spawn(move || {
-            let Ok(list) = rustudio_account::headshots(&ids) else { return };
+            let list = match rustudio_account::headshots(&ids) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("rustudio: account headshots fetch failed: {e}");
+                    return;
+                }
+            };
+            let mut sent = false;
             for (id, bytes) in list {
                 let Ok(img) = image::load_from_memory(&bytes) else { continue };
                 let img = img.thumbnail(96, 96).to_rgba8();
                 let size = [img.width() as usize, img.height() as usize];
                 let _ = tx.send(Msg::Head(id, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())));
+                sent = true;
+            }
+            if sent {
+                wake.request_repaint();
             }
         });
     }

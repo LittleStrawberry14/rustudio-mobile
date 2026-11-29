@@ -6774,6 +6774,7 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
             let content = match arg(args, 1) {
                 Value::String(s) => s.to_str()?.to_string(),
                 Value::Number(n) => format!("rbxassetid://{}", n as u64),
+                Value::Integer(n) => format!("rbxassetid://{}", n as u64),
                 v => match opt_ud::<super::editable::LContent>(&v) {
                     Some(c) => match super::editable::mesh_part_source(&c.0) {
                         Some(r) => {

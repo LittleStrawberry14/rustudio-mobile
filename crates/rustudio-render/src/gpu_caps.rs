@@ -174,6 +174,11 @@ impl GpuCaps {
     pub fn initial_texture_max_dim(&self) -> u32 {
         if self.is_low_vram() {
             512
+        } else if cfg!(target_os = "android") {
+            let ram_gb = rustudio_core::platform::total_ram_bytes()
+                .map(|b| b / (1024 * 1024 * 1024))
+                .unwrap_or(4);
+            if ram_gb <= 5 { 512 } else { 1024 }
         } else {
             u32::MAX
         }
@@ -212,6 +217,19 @@ pub(crate) fn texture_vram_budget_for(
     weak: bool,
 ) -> usize {
     const MIB: u64 = 1024 * 1024;
+    if cfg!(target_os = "android") {
+        let ram_gb = rustudio_core::platform::total_ram_bytes()
+            .map(|b| b / (1024 * 1024 * 1024))
+            .unwrap_or(4);
+        let mb = if ram_gb <= 3 {
+            128
+        } else if ram_gb <= 5 || weak {
+            192
+        } else {
+            320
+        };
+        return (mb * MIB) as usize;
+    }
     let bytes = match vram_bytes {
         Some(v) if device_type == wgpu::DeviceType::DiscreteGpu => {
             // Keep headroom for GUI/FX textures, render targets, shadow maps,
@@ -239,6 +257,19 @@ pub(crate) fn gui_vram_budget_for(
     weak: bool,
 ) -> usize {
     const MIB: u64 = 1024 * 1024;
+    if cfg!(target_os = "android") {
+        let ram_gb = rustudio_core::platform::total_ram_bytes()
+            .map(|b| b / (1024 * 1024 * 1024))
+            .unwrap_or(4);
+        let mb = if ram_gb <= 3 {
+            64
+        } else if ram_gb <= 5 || weak {
+            96
+        } else {
+            160
+        };
+        return (mb * MIB) as usize;
+    }
     let bytes = match vram_bytes {
         Some(v) if device_type == wgpu::DeviceType::DiscreteGpu => {
             // 2 GiB -> 256 MiB, 4 GiB -> 512 MiB, 8 GiB -> 1024 MiB, 16 GiB -> 2048 MiB.

@@ -43,6 +43,7 @@ fn should_show_startup_dialog() -> bool {
     cfg!(windows) || !std::io::IsTerminal::is_terminal(&std::io::stderr())
 }
 
+#[cfg(not(target_os = "android"))]
 fn show_startup_error(error: &eframe::Error) {
     let mut body = format!("RusTudio could not start:\n\n{error}");
     if let Some(log_path) = rustudio_core::diagnostics::path() {
@@ -54,6 +55,11 @@ fn show_startup_error(error: &eframe::Error) {
         .set_description(&body)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
+}
+
+#[cfg(target_os = "android")]
+fn show_startup_error(error: &eframe::Error) {
+    log::error!("RusTudio failed to start: {error}");
 }
 
 fn main() -> eframe::Result<()> {

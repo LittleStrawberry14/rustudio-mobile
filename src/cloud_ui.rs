@@ -2076,12 +2076,13 @@ impl Editor {
     fn tc_confirm_modal(&mut self, ctx: &egui::Context) {
         let Some(origin) = self.cloud.tc_confirm.clone() else { return; };
         let mut choice: Option<&str> = None;
+        let max_w = (ctx.content_rect().width() - 24.0).max(260.0);
         egui::Window::new("Team Create Warning")
             .id(egui::Id::new("tc_confirm_modal"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([440.0, 0.0])
+            .fixed_size([440.0_f32.min(max_w), 0.0])
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!(
@@ -2302,12 +2303,27 @@ impl Editor {
         self.game.account.restore();
         let mut open = true;
         let mut todo: Vec<PickerDo> = Vec::new();
-        egui::Window::new("Open from Roblox")
+        let screen = ctx.content_rect();
+        let insets = crate::android_bridge::safe_insets_dp(ctx.pixels_per_point());
+        let max_w = (screen.width() - insets[0] - insets[2] - 24.0).max(260.0);
+        let max_h = (screen.height() - insets[1] - insets[3] - 28.0).max(240.0);
+        let win_w = 640.0_f32.min(max_w);
+        let win_h = 520.0_f32.min(max_h);
+        let def_pos = egui::pos2(
+            (screen.center().x - win_w * 0.5).max(screen.min.x + insets[0].max(8.0)),
+            (screen.center().y - win_h * 0.5).max(screen.min.y + insets[1].max(8.0)),
+        );
+        let win = egui::Window::new("Open from Roblox")
             .open(&mut open)
-            .default_width(600.0)
-            .default_height(520.0)
-            .resizable(true)
-            .show(ctx, |ui| self.picker_contents(ui, &mut todo));
+            .collapsible(false)
+            .default_width(win_w)
+            .default_height(win_h)
+            .default_pos(def_pos)
+            .max_width(max_w)
+            .max_height(max_h)
+            .constrain_to(screen)
+            .resizable(true);
+        win.show(ctx, |ui| self.picker_contents(ui, &mut todo));
         if !open {
             self.cloud.open = false;
         }

@@ -71,6 +71,17 @@ pub struct Game {
     /// finger began over a GUI that took it (gameProcessedEvent).
     pub touch: crate::touch::TouchEmu,
     pub(crate) touch_gpe: HashMap<u32, bool>,
+    /// Real multi-touch gesture tracker (Android / touchscreens) + per-frame
+    /// events produced in `draw_view_gui` and consumed in `game_viewport`.
+    pub(crate) multi_touch: crate::touch::MultiTouchTracker,
+    pub(crate) multi_touch_frame_events: Vec<(crate::touch::TouchEvent, bool)>,
+    pub(crate) multi_touch_active_frame: bool,
+    /// On-screen Android virtual thumbstick (X: right, Y: forward) and jump button
+    /// used during Play when Roblox's PlayerModule TouchGui is not installed.
+    #[cfg(target_os = "android")]
+    pub android_touch_move: glam::Vec2,
+    #[cfg(target_os = "android")]
+    pub android_touch_jump: bool,
     /// A key (or a console's mouse) was used on a device without them.
     pub input_flip: InputFlip,
     /// The modifier keys last frame (LeftAlt, Shift and Ctrl count as keys
@@ -182,7 +193,16 @@ impl Game {
     /// (measured in Studio's simulator).
     pub fn device_input(&self) -> rustudio_engine::runtime::ext::DeviceInput {
         use rustudio_core::devices::Preferred;
-        let mut d = self.device.as_ref().map(|v| v.input()).unwrap_or_default();
+        let mut d = self.device.as_ref().map(|v| v.input()).unwrap_or_else(|| {
+            let mut def = rustudio_engine::runtime::ext::DeviceInput::default();
+            if cfg!(target_os = "android") {
+                def.flags.touch = true;
+                def.flags.keyboard = false;
+                def.flags.mouse = false;
+                def.flags.preferred = Preferred::Touch;
+            }
+            def
+        });
         if d.simulated && !(d.flags.keyboard && d.flags.mouse) && self.input_flip != InputFlip::None {
             d.flip = true;
             d.flags.keyboard = true;
@@ -204,21 +224,42 @@ impl Game {
         d
     }
 
+    /// True on a real touchscreen (Android, or test mobile UI) without a
+    /// desktop Device Simulator active.
+    pub fn native_touch_mode(&self) -> bool {
+        self.device.is_none()
+            && (cfg!(target_os = "android")
+                || (cfg!(test) && rustudio_core::rustudio_settings::mobile_ui()))
+    }
+
     /// Mouse-as-touch: Play on a simulated touch device without a mouse
-    /// (phones, tablets, the TV).
+    /// (phones, tablets, the TV), or natively on Android.
     pub fn touch_mode(&self) -> bool {
-        let flags = self.device.as_ref().map(|v| v.device.flags());
-        flags.is_some_and(|f| f.touch && !f.mouse)
+        let is_touch = match self.device.as_ref() {
+            Some(v) => {
+                let f = v.device.flags();
+                f.touch && !f.mouse
+            }
+            None => self.native_touch_mode(),
+        };
+        is_touch
             && self.play.as_ref().is_some_and(|s| s.mode == rustudio_engine::runtime::RunMode::Play && s.showing == rustudio_engine::runtime::Side::Client)
     }
 
     /// The device screen's centre and extent in GUI coordinates (the
     /// second finger mirrors about the whole screen's centre, measured).
     pub fn touch_frame(&self) -> Option<(egui::Pos2, egui::Rect)> {
-        let v = self.device.as_ref()?;
-        let o = egui::vec2(-v.safe.left, -v.safe.top - mech::GUI_TOP_INSET);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO + o, egui::vec2(v.logical[0], v.logical[1]));
-        Some((screen.center(), screen))
+        if let Some(v) = self.device.as_ref() {
+            let o = egui::vec2(-v.safe.left, -v.safe.top - mech::GUI_TOP_INSET);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO + o, egui::vec2(v.logical[0], v.logical[1]));
+            return Some((screen.center(), screen));
+        }
+        if cfg!(target_os = "android") && self.viewport_rect.is_positive() {
+            let o = egui::vec2(0.0, -mech::GUI_TOP_INSET);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO + o, self.viewport_rect.size());
+            return Some((screen.center(), screen));
+        }
+        None
     }
 
     /// A window point in the view as GUI-space coordinates (InputObject /
@@ -278,6 +319,13 @@ impl Game {
             view_panel: egui::Rect::NOTHING,
             touch: Default::default(),
             touch_gpe: HashMap::new(),
+            multi_touch: Default::default(),
+            multi_touch_frame_events: Vec::new(),
+            multi_touch_active_frame: false,
+            #[cfg(target_os = "android")]
+            android_touch_move: glam::Vec2::ZERO,
+            #[cfg(target_os = "android")]
+            android_touch_jump: false,
             input_flip: InputFlip::None,
             mods_prev: egui::Modifiers::NONE,
             controller_on: false,

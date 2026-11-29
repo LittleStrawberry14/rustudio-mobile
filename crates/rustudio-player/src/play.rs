@@ -868,6 +868,7 @@ impl Game {
         if self.play.is_some() {
             return;
         }
+        self.scene = rustudio_render::scene::Scene::default();
         self.edit_audio.stop_playback();
         {
             let mut sh = rustudio_engine::gui::share();
@@ -3112,6 +3113,15 @@ impl Game {
                 if on {
                     k.insert(name.to_string());
                 }
+            }
+            #[cfg(target_os = "android")]
+            {
+                let m = self.android_touch_move;
+                if m.y > 0.25 { k.insert("W".to_string()); }
+                if m.y < -0.25 { k.insert("S".to_string()); }
+                if m.x < -0.25 { k.insert("A".to_string()); }
+                if m.x > 0.25 { k.insert("D".to_string()); }
+                if self.android_touch_jump { k.insert("Space".to_string()); }
             }
             k
         };

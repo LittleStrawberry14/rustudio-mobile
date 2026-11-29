@@ -267,6 +267,8 @@ pub const EDIT: &[M] = &[
 ];
 
 pub const VIEW: &[M] = &[
+    I("Mobile UI", "", "mobile_ui"),
+    S,
     I("Zoom In", "Ctrl+=", "zoom_in"),
     I("Zoom Out", "Ctrl+-", "zoom_out"),
     I("Full Screen", "F11", "full_screen"),

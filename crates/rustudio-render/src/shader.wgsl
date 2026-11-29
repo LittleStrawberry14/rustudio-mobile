@@ -221,7 +221,11 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
 /// prefiltered cube at mip roughness × ENV_SPEC_LOD_SPAN; here that span
 /// ends at the skybox's coarsest mip.
 fn sky_rough(dir: vec3<f32>, rough: f32) -> vec3<f32> {
+//#if FULL_BINDINGS
     let top = f32(textureNumLevels(sky_tex)) - 1.0;
+//#else
+    let top = 6.0;
+//#endif
     return sky_color_lod(dir, max(top - ENV_SPEC_LOD_SPAN * (1.0 - rough), 0.0));
 }
 
@@ -236,7 +240,11 @@ fn sky_color_lod(dir: vec3<f32>, lod: f32) -> vec3<f32> {
 /// sampling stays smooth across the horizon instead of dropping to haze at
 /// dir.y <= 0.
 fn env_sky_lod(dir: vec3<f32>, lod_from_base: f32) -> vec3<f32> {
+//#if FULL_BINDINGS
     let top = f32(textureNumLevels(sky_tex)) - 1.0;
+//#else
+    let top = 6.0;
+//#endif
     let lod = min(max(top - (ATMOS_ENV_CUBE_LEVELS - 1.0), 0.0) + lod_from_base, top);
     if (g.atmos_glare.w > 0.5 && g.params.w > 0.5) {
         let t = textureSampleLevel(sky_tex, sky_sampler, dir, lod).rgb;
@@ -698,7 +706,11 @@ fn brdf_ab(rough: f32, nv: f32) -> vec2<f32> {
 /// the skylight (HQ part FS).
 fn env_reflect(r: vec3<f32>, rough: f32, sky: f32, sharp: bool) -> vec3<f32> {
     let m = select(rough * ENV_SPEC_MIP_PER_ROUGHNESS, 0.0, sharp);
+//#if FULL_BINDINGS
     let top_i = f32(textureNumLevels(indoor_tex)) - 1.0;
+//#else
+    let top_i = 5.0;
+//#endif
     let lod_i = min(max(top_i - (ATMOS_ENV_CUBE_LEVELS - 1.0), 0.0) + m, top_i);
     let tint = mix(g.sky_grad[1].rgb, g.sky_grad[0].rgb, clamp(r.y * ENV_REFLECT_UP_GAIN, 0.0, 1.0));
     let outside = env_sky_lod(r, m) * tint;
@@ -2523,50 +2535,46 @@ fn fs_shadow_cutout(i: ShadowCutoutOut) {
 // ---------------------------------------------------------------- lines
 
 struct LineIn {
-    @location(0) pos: vec3<f32>,
+    @location(0) clip: vec4<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) world: vec3<f32>,
+    @location(3) edge: f32,
 };
 
 struct LineOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) world: vec3<f32>,
+    @location(2) edge: f32,
 };
 
 @vertex
 fn vs_line(v: LineIn) -> LineOut {
     var o: LineOut;
-    o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
+    o.clip = v.clip;
     o.color = v.color;
-    o.world = v.pos;
+    o.world = v.world;
+    o.edge = v.edge;
     return o;
 }
 
-struct LineFrag {
-    @location(0) color: vec4<f32>,
-    @builtin(frag_depth) depth: f32,
-};
-
-// Flags in the vertex alpha (viewport.rs): a ≥ 2 = no distance fade (a
-// WireframeHandleAdornment), a ≥ 4 = always on top (drawn at the nearest
-// depth, reverse-Z 1.0).
+// Flags in the vertex alpha (viewport.rs): a >= 2 = no distance fade (a
+// WireframeHandleAdornment), a >= 4 = always on top (clip.z pinned near 1.0 in
+// build_line_quads so fs_line needs no frag_depth write and keeps early-Z).
 @fragment
-fn fs_line(in: LineOut) -> LineFrag {
-    var o: LineFrag;
+fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     var a = in.color.a;
-    o.depth = in.clip.z;
     var fade = 1.0;
     if (a >= 3.5) {
         a = a - 4.0;
-        o.depth = 1.0;
     } else if (a >= 1.5) {
         a = a - 2.0;
     } else {
         let d = length(in.world - g.cam_pos.xyz);
         fade = 1.0 - clamp((d - 80.0) / 260.0, 0.0, 1.0);
     }
-    o.color = vec4<f32>(sq(in.color.rgb), a * fade);
-    return o;
+    let aa = 1.0 - smoothstep(0.25, 1.15, abs(in.edge));
+    return vec4<f32>(sq(in.color.rgb), a * fade * aa);
 }
 
 // ------------------------------------------------------- final image

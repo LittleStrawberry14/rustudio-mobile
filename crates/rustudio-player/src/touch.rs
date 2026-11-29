@@ -267,6 +267,254 @@ impl TouchEmu {
     }
 }
 
+#[derive(Clone, Debug)]
+struct LiveFinger {
+    id: u32,
+    start: Pos2,
+    at: Pos2,
+    t0: f64,
+    last_t: f64,
+    moved: bool,
+    panning: bool,
+}
+
+#[derive(Clone, Debug)]
+struct LivePinch {
+    ids: [u32; 2],
+    start_dist: f32,
+    last_scale: f32,
+    last_t: f64,
+    active: bool,
+}
+
+/// Real multi-touch gesture tracker for native touchscreens (mobile web / Android):
+/// tracks arbitrary simultaneous fingers (`egui::TouchId` -> stable `u32`) so
+/// DynamicThumbstick + JumpButton + Camera drag / 2-finger Pinch all work together.
+#[derive(Debug)]
+pub struct MultiTouchTracker {
+    next_id: u32,
+    map: std::collections::HashMap<u64, LiveFinger>,
+    pinch: Option<LivePinch>,
+}
+
+impl Default for MultiTouchTracker {
+    fn default() -> Self {
+        Self {
+            next_id: 10_000,
+            map: std::collections::HashMap::new(),
+            pinch: None,
+        }
+    }
+}
+
+impl MultiTouchTracker {
+    pub fn has_active(&self) -> bool {
+        !self.map.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.pinch = None;
+    }
+
+    /// Returns `(egui::TouchId, engine_id, last_win_pos)` for all currently active
+    /// fingers so orphaned touches (e.g. if a browser dropped `touchend`) can be
+    /// cleanly ended.
+    pub fn active_fingers(&self) -> Vec<(egui::TouchId, u32, Pos2)> {
+        self.map
+            .iter()
+            .map(|(&raw_id, f)| (egui::TouchId(raw_id), f.id, f.at))
+            .collect()
+    }
+
+    fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(10_000);
+        id
+    }
+
+    /// Maps an `egui::TouchId` to its stable engine touch id (allocating on `Start`).
+    pub fn resolve_id(&mut self, tid: egui::TouchId, phase: egui::TouchPhase) -> Option<u32> {
+        if let Some(f) = self.map.get(&tid.0) {
+            return Some(f.id);
+        }
+        if matches!(phase, egui::TouchPhase::Start) {
+            let id = self.alloc_id();
+            self.map.insert(
+                tid.0,
+                LiveFinger {
+                    id,
+                    start: Pos2::ZERO,
+                    at: Pos2::ZERO,
+                    t0: 0.0,
+                    last_t: 0.0,
+                    moved: false,
+                    panning: false,
+                },
+            );
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Advances multi-touch state for one real finger sample (GUI coordinates),
+    /// returning the touch + gesture events produced.
+    pub fn feed(
+        &mut self,
+        tid: egui::TouchId,
+        phase: egui::TouchPhase,
+        pos: Pos2,
+        t: f64,
+    ) -> Vec<TouchEvent> {
+        let mut out = Vec::new();
+        match phase {
+            egui::TouchPhase::Start => {
+                let id = self
+                    .map
+                    .get(&tid.0)
+                    .map(|f| f.id)
+                    .unwrap_or_else(|| self.alloc_id());
+                self.map.insert(
+                    tid.0,
+                    LiveFinger {
+                        id,
+                        start: pos,
+                        at: pos,
+                        t0: t,
+                        last_t: t,
+                        moved: false,
+                        panning: false,
+                    },
+                );
+                out.push(TouchEvent::Began { id, pos });
+                if self.map.len() == 2 {
+                    let mut it = self.map.values();
+                    if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                        let dist = (a.at - b.at).length().max(1.0);
+                        self.pinch = Some(LivePinch {
+                            ids: [a.id, b.id],
+                            start_dist: dist,
+                            last_scale: 1.0,
+                            last_t: t,
+                            active: false,
+                        });
+                    }
+                } else if self.map.len() != 2 {
+                    self.pinch = None;
+                }
+            }
+            egui::TouchPhase::Move => {
+                let single_finger = self.map.len() == 1;
+                let Some(f) = self.map.get_mut(&tid.0) else {
+                    return out;
+                };
+                if pos != f.at {
+                    let delta = pos - f.at;
+                    let dt = (t - f.last_t).max(1e-4) as f32;
+                    let id = f.id;
+                    f.at = pos;
+                    f.last_t = t;
+                    out.push(TouchEvent::Moved { id, pos, delta });
+                    if !f.moved && (pos - f.start).length() >= mech::TOUCH_TAP_SLOP {
+                        f.moved = true;
+                    }
+                    if single_finger && f.moved {
+                        let state = if f.panning {
+                            GestureState::Change
+                        } else {
+                            GestureState::Begin
+                        };
+                        f.panning = true;
+                        out.push(TouchEvent::Pan {
+                            positions: vec![pos],
+                            translation: pos - f.start,
+                            velocity: delta / dt,
+                            state,
+                        });
+                    }
+                }
+                if self.map.len() == 2 {
+                    if let Some(pinch) = self.pinch.as_mut() {
+                        let a = self.map.values().find(|f| f.id == pinch.ids[0]);
+                        let b = self.map.values().find(|f| f.id == pinch.ids[1]);
+                        if let (Some(a), Some(b)) = (a, b) {
+                            let dist = (a.at - b.at).length().max(1.0);
+                            let scale = dist / pinch.start_dist;
+                            let dt = (t - pinch.last_t).max(1e-4) as f32;
+                            if pinch.active || (scale - 1.0).abs() > 0.03 {
+                                let state = if pinch.active {
+                                    GestureState::Change
+                                } else {
+                                    GestureState::Begin
+                                };
+                                pinch.active = true;
+                                let vel = (scale - pinch.last_scale) / dt;
+                                pinch.last_scale = scale;
+                                pinch.last_t = t;
+                                out.push(TouchEvent::Pinch {
+                                    positions: vec![a.at, b.at],
+                                    scale,
+                                    velocity: vel,
+                                    state,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                let Some(f) = self.map.remove(&tid.0) else {
+                    return out;
+                };
+                out.push(TouchEvent::Ended { id: f.id, pos });
+                if let Some(pinch) = self.pinch.take() {
+                    if pinch.active {
+                        out.push(TouchEvent::Pinch {
+                            positions: vec![pos],
+                            scale: pinch.last_scale,
+                            velocity: 0.0,
+                            state: GestureState::End,
+                        });
+                    }
+                }
+                let translation = pos - f.start;
+                if f.panning {
+                    out.push(TouchEvent::Pan {
+                        positions: vec![pos],
+                        translation,
+                        velocity: Vec2::ZERO,
+                        state: GestureState::End,
+                    });
+                    let secs = (t - f.t0).max(1e-3) as f32;
+                    if translation.length() / secs >= mech::TOUCH_SWIPE_MIN_SPEED {
+                        let direction = if translation.x.abs() >= translation.y.abs() {
+                            if translation.x >= 0.0 {
+                                SwipeDirection::Right
+                            } else {
+                                SwipeDirection::Left
+                            }
+                        } else if translation.y >= 0.0 {
+                            SwipeDirection::Down
+                        } else {
+                            SwipeDirection::Up
+                        };
+                        out.push(TouchEvent::Swipe {
+                            direction,
+                            touches: 1,
+                        });
+                    }
+                } else if !f.moved && matches!(phase, egui::TouchPhase::End) {
+                    out.push(TouchEvent::Tap {
+                        positions: vec![pos],
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,11 +1,11 @@
 [workspace]
-members = [".", "crates/rustudio-profiler-ui", "crates/rustudio-core", "crates/rustudio-physics", "crates/rustudio-render", "crates/rustudio-engine", "crates/rustudio-player", "crates/rustudio-account", "crates/rustudio-net"]
+members = [".", "crates/rustudio-profiler-ui", "crates/rustudio-core", "crates/rustudio-physics", "crates/rustudio-render", "crates/rustudio-engine", "crates/rustudio-player", "crates/rustudio-account", "crates/rustudio-net", "crates/rustudio-android"]
 resolver = "2"
 
 [workspace.package]
 edition = "2021"
 license = "MIT OR Apache-2.0"
-version = "0.7.0"
+version = "0.0.1"
 
 [package]
 name = "rustudio"
@@ -26,7 +26,7 @@ rustudio-player = { path = "crates/rustudio-player" }
 rustudio-profiler-ui = { path = "crates/rustudio-profiler-ui" }
 rustudio-net = { path = "crates/rustudio-net" }
 libc = "0.2"
-eframe = { version = "0.36", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts", "links"] }
+eframe = { version = "0.36", default-features = false, features = ["wgpu", "default_fonts", "links"] }
 winit = { version = "0.30", default-features = false }
 egui = "0.36"
 egui-wgpu = "0.36"
@@ -41,7 +41,6 @@ glam = { version = "0.30", features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 flate2 = "1"
-rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 pollster = "0.4"
@@ -76,6 +75,14 @@ opt-level = 2
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.36", default-features = false, features = ["wayland", "x11"] }
+rfd = "0.15"
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.36", default-features = false, features = ["android-native-activity"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
 
 [target.'cfg(windows)'.dependencies]
 # The Recycle Bin (platform.rs); thread/process CPU time, cycles and peak

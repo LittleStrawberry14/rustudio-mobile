@@ -349,7 +349,7 @@ pub fn ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
     for (id, kind) in take_new() {
         match kind {
             PromptKind::ImportFile { filters, multi } => {
-                let mut d = rfd::AsyncFileDialog::new().set_title("Open");
+                let mut d = crate::file_dialog::FileDialog::new().set_title("Open");
                 if !filters.is_empty() {
                     let f: Vec<&str> = filters.iter().map(String::as_str).collect();
                     d = d.add_filter("Files", &f);
@@ -357,13 +357,13 @@ pub fn ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
                 spawn(ctx, id, d, if multi { Pick::Files } else { Pick::File }, None);
             }
             PromptKind::Import3d { .. } => {
-                let d = rfd::AsyncFileDialog::new()
+                let d = crate::file_dialog::FileDialog::new()
                     .set_title("Open 3D File (FBX, OBJ, GLB, GLTF)")
                     .add_filter("3D Files", &["fbx", "obj", "glb", "gltf"]);
                 spawn(ctx, id, d, Pick::File, None);
             }
             PromptKind::SaveSelection { name } => {
-                let mut d = rfd::AsyncFileDialog::new().set_title("Save As").add_filter("Roblox Model", &["rbxm", "rbxmx"]);
+                let mut d = crate::file_dialog::FileDialog::new().set_title("Save As").add_filter("Roblox Model", &["rbxm", "rbxmx"]);
                 if !name.is_empty() {
                     d = d.set_file_name(format!("{name}.rbxm"));
                 }
@@ -371,7 +371,7 @@ pub fn ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
             }
             PromptKind::Export { selection } => {
                 let title = if selection { "Export Selection" } else { "Export Place" };
-                let d = rfd::AsyncFileDialog::new().set_title(title).add_filter("OBJ", &["obj"]);
+                let d = crate::file_dialog::FileDialog::new().set_title(title).add_filter("OBJ", &["obj"]);
                 let refs = if selection {
                     doc.selection.clone()
                 } else {
@@ -431,7 +431,9 @@ enum Pick {
 /// What a save dialog writes once a path is chosen.
 struct ObjJob(String);
 
-fn spawn(ctx: &egui::Context, id: u64, d: rfd::AsyncFileDialog, pick: Pick, job: Option<ObjJob>) {
+#[cfg(not(target_os = "android"))]
+fn spawn(ctx: &egui::Context, id: u64, d: crate::file_dialog::FileDialog, pick: Pick, job: Option<ObjJob>) {
+    let d = d.into_rfd();
     type Fut = std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PathBuf>> + Send>>;
     let fut: Fut = match pick {
         Pick::File => Box::pin(async move { d.pick_file().await.map(|h| vec![h.path().to_path_buf()]).unwrap_or_default() }),
@@ -449,6 +451,11 @@ fn spawn(ctx: &egui::Context, id: u64, d: rfd::AsyncFileDialog, pick: Pick, job:
         answer(id, if paths.is_empty() { Answer::Cancel } else { Answer::Paths(paths) });
         ctx.request_repaint();
     });
+}
+
+#[cfg(target_os = "android")]
+fn spawn(_ctx: &egui::Context, id: u64, _d: crate::file_dialog::FileDialog, _pick: Pick, _job: Option<ObjJob>) {
+    answer(id, Answer::Cancel);
 }
 
 /// Wavefront OBJ of the parts under `refs` (each part as its box; a

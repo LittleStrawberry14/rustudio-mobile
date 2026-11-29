@@ -409,7 +409,31 @@ fn pcm_cached(id: &str) -> Option<Arc<Pcm>> {
 
 fn pcm_store(id: &str, p: Arc<Pcm>) {
     if let Ok(mut g) = PCM.lock() {
-        g.get_or_insert_with(HashMap::new).insert(id.to_string(), p);
+        let map = g.get_or_insert_with(HashMap::new);
+        #[cfg(target_os = "android")]
+        {
+            // Keep decoded PCM bounded on mobile so audio-heavy places cannot
+            // exhaust device RAM; sounds re-decode on demand from disk cache.
+            const MAX_PCM_BYTES: usize = 64 * 1024 * 1024;
+            let pcm_bytes = |v: &Pcm| -> usize {
+                v.chans.iter().map(|c| c.len() * std::mem::size_of::<f32>()).sum()
+            };
+            let total: usize = map.values().map(|v| pcm_bytes(v)).sum();
+            let add = pcm_bytes(&p);
+            if total.saturating_add(add) > MAX_PCM_BYTES {
+                map.clear();
+            }
+        }
+        map.insert(id.to_string(), p);
+    }
+}
+
+/// Evicts cached decoded PCM buffers (called on Android `onTrimMemory`).
+pub fn trim_pcm_cache() {
+    if let Ok(mut g) = PCM.lock() {
+        if let Some(map) = g.as_mut() {
+            map.clear();
+        }
     }
 }
 
@@ -1155,6 +1179,7 @@ fn connected_wires(lua: &Lua, this: Ref, args: &MultiValue) -> mlua::Result<Mult
     let pin = match arg(args, 1) {
         Value::String(s) => s.to_str()?.to_string(),
         Value::Number(n) => n.to_string(),
+        Value::Integer(n) => n.to_string(),
         v => {
             return Err(rt_err(format!(
                 "Argument 1 missing or nil"

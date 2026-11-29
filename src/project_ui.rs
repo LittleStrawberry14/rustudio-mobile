@@ -158,8 +158,8 @@ impl Editor {
                 }
             });
         if let Some(start) = browse {
-            use crate::file_dialog::{Kind, Purpose};
-            let fd = rfd::AsyncFileDialog::new().set_directory(&start);
+            use crate::file_dialog::{FileDialog, Kind, Purpose};
+            let fd = FileDialog::new().set_directory(&start);
             self.dialogs.start(Purpose::ProjectParent, fd, Kind::PickFolder);
         }
         if go {

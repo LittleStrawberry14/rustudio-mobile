@@ -175,35 +175,84 @@ impl Editor {
                 self.run_action("device_simulator");
             }
 
-            // The tabs, centred like Studio's.
-            let tab_w = 80.0;
-            let x0 = full.center().x - tab_w * 7.0 / 2.0;
-            let y = ui.min_rect().min.y;
-            for (i, t) in RibbonTab::ALL.into_iter().enumerate() {
-                let r = Rect::from_min_size(egui::pos2(x0 + i as f32 * tab_w, y), egui::vec2(tab_w - 4.0, 24.0));
-                let resp = ui.interact(r, egui::Id::new(("ribbon_tab", i)), Sense::click());
-                let active = self.ui.tab == t;
-                let bg = if active {
-                    theme::ACTIVE_TAB
-                } else if resp.hovered() {
-                    theme::HOVER_BG
-                } else {
-                    Color32::TRANSPARENT
-                };
-                ui.painter().rect_filled(r, 4.0, bg);
-                let col = if active { theme::TEXT } else { theme::TEXT.gamma_multiply(0.75) };
-                let font = egui::FontId::proportional(13.0);
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t.label(), font, col);
-                self.ui_rects.insert(tab_rect_key(t), r);
-                if resp.clicked() {
-                    self.ui.tab = t;
+            let left_end = ui.cursor().min.x + 6.0;
+            let wide = full.width() >= 1160.0;
+            let show_extra_right = full.width() >= 960.0;
+
+            if wide {
+                // Wide desktop: exact Studio centred tab strip.
+                let tab_w = 80.0;
+                let x0 = (full.center().x - tab_w * 7.0 / 2.0).max(left_end);
+                let y = ui.min_rect().min.y;
+                for (i, t) in RibbonTab::ALL.into_iter().enumerate() {
+                    let r = Rect::from_min_size(egui::pos2(x0 + i as f32 * tab_w, y), egui::vec2(tab_w - 4.0, 24.0));
+                    let resp = ui.interact(r, egui::Id::new(("ribbon_tab", i)), Sense::click());
+                    let active = self.ui.tab == t;
+                    let bg = if active {
+                        theme::ACTIVE_TAB
+                    } else if resp.hovered() {
+                        theme::HOVER_BG
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(r, 4.0, bg);
+                    let col = if active { theme::TEXT } else { theme::TEXT.gamma_multiply(0.75) };
+                    let font = egui::FontId::proportional(13.0);
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t.label(), font, col);
+                    self.ui_rects.insert(tab_rect_key(t), r);
+                    if resp.clicked() {
+                        self.ui.tab = t;
+                    }
                 }
+                let plus = Rect::from_min_size(egui::pos2(x0 + 6.0 * tab_w + 26.0, y), egui::vec2(24.0, 24.0));
+                let font = egui::FontId::proportional(15.0);
+                ui.painter().text(plus.center(), egui::Align2::CENTER_CENTER, "+", font, theme::TEXT_DIM);
+                ui.interact(plus, egui::Id::new("ribbon_tab_add"), Sense::hover())
+                    .on_hover_text("Custom tabs: not in rustudio yet");
+            } else {
+                // Narrow/mobile width: reserve space for right controls and put tabs in a non-overlapping scrollable strip.
+                let right_reserve = if show_extra_right {
+                    310.0
+                } else if cfg!(target_os = "android") {
+                    155.0
+                } else {
+                    115.0
+                };
+                let tabs_avail = (full.max.x - left_end - right_reserve).max(60.0);
+                let y = ui.min_rect().min.y;
+                let tabs_rect = Rect::from_min_size(egui::pos2(left_end, y), egui::vec2(tabs_avail, 24.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("top_ribbon_tabs_scroll")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(3.0, 0.0);
+                                for (i, t) in RibbonTab::ALL.into_iter().enumerate() {
+                                    let active = self.ui.tab == t;
+                                    let font = egui::FontId::proportional(12.0);
+                                    let tw = ui.fonts_mut(|f| f.layout_no_wrap(t.label().into(), font.clone(), theme::TEXT).size().x);
+                                    let (r, resp) = ui.allocate_exact_size(egui::vec2((tw + 14.0).max(42.0), 24.0), Sense::click());
+                                    let bg = if active {
+                                        theme::ACTIVE_TAB
+                                    } else if resp.hovered() {
+                                        theme::HOVER_BG
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    ui.painter().rect_filled(r, 4.0, bg);
+                                    let col = if active { theme::TEXT } else { theme::TEXT.gamma_multiply(0.75) };
+                                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t.label(), font, col);
+                                    self.ui_rects.insert(tab_rect_key(t), r);
+                                    if resp.clicked() {
+                                        self.ui.tab = t;
+                                    }
+                                    let _ = i;
+                                }
+                            });
+                        });
+                });
             }
-            let plus = Rect::from_min_size(egui::pos2(x0 + 6.0 * tab_w + 26.0, y), egui::vec2(24.0, 24.0));
-            let font = egui::FontId::proportional(15.0);
-            ui.painter().text(plus.center(), egui::Align2::CENTER_CENTER, "+", font, theme::TEXT_DIM);
-            ui.interact(plus, egui::Id::new("ribbon_tab_add"), Sense::hover())
-                .on_hover_text("Custom tabs: not in rustudio yet");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
@@ -219,18 +268,37 @@ impl Editor {
                     self.game.account.open = !self.game.account.open;
                     self.game.account.adding = false;
                 }
-                top_icon(ui, "bell", theme::TEXT, false).on_hover_text("Notifications: not in rustudio yet");
-                let tc = match (&self.game.doc.cloud, &self.cloud.status) {
-                    (Some(o), Some((u, s))) if *u == o.universe_id => s.describe(),
-                    _ => "Open a Team Create place to see its live collaborators".into(),
-                };
-                if top_icon(ui, "users-group", theme::TEXT, false).on_hover_text(tc).clicked() {self.cloud.live_collaborators_open=true;}
-                top_icon(ui, "share", theme::TEXT, false).on_hover_text("Share: not in rustudio yet");
-                if ui.button("Collaborate").clicked() {self.cloud.live_collaborators_open=true;}
-                // (right to left: the MCP button sits left of Collaborate)
-                self.mcp_top_button(ui);
-                // (and File Sync left of MCP)
-                self.file_sync_top_button(ui);
+                if cfg!(target_os = "android") {
+                    let mob_btn = egui::Button::new(
+                        egui::RichText::new("Mobile UI").size(11.0).color(Color32::WHITE),
+                    )
+                    .fill(theme::ACCENT.gamma_multiply(0.85))
+                    .corner_radius(4.0);
+                    if ui.add_sized([68.0, 22.0], mob_btn).on_hover_text("Switch to touch-first Mobile UI").clicked() {
+                        rustudio_core::rustudio_settings::set_mobile_ui(true);
+                    }
+                }
+                if show_extra_right {
+                    top_icon(ui, "bell", theme::TEXT, false).on_hover_text("Notifications: not in rustudio yet");
+                    let tc = match (&self.game.doc.cloud, &self.cloud.status) {
+                        (Some(o), Some((u, s))) if *u == o.universe_id => s.describe(),
+                        _ => "Open a Team Create place to see its live collaborators".into(),
+                    };
+                    if top_icon(ui, "users-group", theme::TEXT, false).on_hover_text(tc).clicked() {self.cloud.live_collaborators_open=true;}
+                    top_icon(ui, "share", theme::TEXT, false).on_hover_text("Share: not in rustudio yet");
+                    if ui.button("Collaborate").clicked() {self.cloud.live_collaborators_open=true;}
+                    // (right to left: the MCP button sits left of Collaborate)
+                    self.mcp_top_button(ui);
+                    // (and File Sync left of MCP)
+                    self.file_sync_top_button(ui);
+                } else {
+                    if ui.add(egui::Button::new(egui::RichText::new("⋯").size(14.0)).frame(false))
+                        .on_hover_text("Collaborate")
+                        .clicked()
+                    {
+                        self.cloud.live_collaborators_open = true;
+                    }
+                }
             });
         });
     }
@@ -269,6 +337,10 @@ impl Editor {
             self.plugins_tab_hidden();
         }
         let a = &mut act;
+        egui::ScrollArea::horizontal()
+            .id_salt("studio_ribbon_scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
             match self.ui.tab {
@@ -397,6 +469,7 @@ impl Editor {
                 // Plugins Folder are in the Plugins menu): src/plugin_host/ui_ribbon.rs.
                 RibbonTab::Plugins => self.plugins_ribbon(ui),
             }
+        });
         });
         self.ribbon_color_popup(&ctx);
         if let Some(a) = act {

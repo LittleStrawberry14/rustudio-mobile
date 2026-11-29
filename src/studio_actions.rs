@@ -249,6 +249,7 @@ impl Editor {
             "grid_16" => (self.show_grid, Some(self.ui.grid_size == 16.0)),
             "show_ui" => (true, Some(self.starter_gui_shown())),
             "show_core_ui" => (true, Some(self.ui.show_core_gui)),
+            "mobile_ui" => (true, Some(rustudio_core::rustudio_settings::mobile_ui())),
             "screenshot" => (true, None),
             "mute" => (true, Some(rustudio_engine::audio::muted())),
             "audio_preview" => {
@@ -649,6 +650,10 @@ impl Editor {
                 self.ui.show_core_gui = !self.ui.show_core_gui;
                 self.ui.show_core_gui_saved = None;
             }
+            "mobile_ui" => {
+                let next = !rustudio_core::rustudio_settings::mobile_ui();
+                rustudio_core::rustudio_settings::set_mobile_ui(next);
+            }
             "screenshot" => {
                 let dir = rustudio_core::paths::pictures();
                 let _ = std::fs::create_dir_all(&dir);
@@ -805,8 +810,8 @@ impl Editor {
             self.save_local_plugin_to(default);
             return;
         }
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new()
+        use crate::file_dialog::{FileDialog, Kind, Purpose};
+        let d = FileDialog::new()
             .add_filter("Roblox model", &["rbxmx", "rbxm"])
             .set_directory(&self.plugin_store.store.plugins_dir)
             .set_file_name(default.file_name().unwrap().to_string_lossy());
@@ -892,25 +897,39 @@ impl Editor {
                 });
                 self.ui_rects.insert(menu_rect_key(title), r.response.rect);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let dirty = if self.game.doc.dirty() { " •" } else { "" };
-                // A place from Roblox: its experience and creator, and
-                // whether Team Create is on (File > Experience Settings).
-                let cloud = match &self.game.doc.cloud {
-                    Some(o) => {
-                        let tc = match self.cloud.status.as_ref().filter(|(u, _)| *u == o.universe_id) {
-                            Some((_, s)) if s.enabled == Some(true) => " · Team Create on",
-                            _ => "",
-                        };
-                        format!(" @ {} ({}) v{}{tc}", o.experience, o.creator_label(), o.version)
+            let avail_for_title = ui.available_width();
+            if avail_for_title >= 110.0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let dirty = if self.game.doc.dirty() { " •" } else { "" };
+                    // A place from Roblox: its experience and creator, and
+                    // whether Team Create is on (File > Experience Settings).
+                    let cloud = if avail_for_title >= 280.0 {
+                        match &self.game.doc.cloud {
+                            Some(o) => {
+                                let tc = match self.cloud.status.as_ref().filter(|(u, _)| *u == o.universe_id) {
+                                    Some((_, s)) if s.enabled == Some(true) => " · Team Create on",
+                                    _ => "",
+                                };
+                                format!(" @ {} ({}) v{}{tc}", o.experience, o.creator_label(), o.version)
+                            }
+                            None => String::new(),
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let text = if avail_for_title >= 200.0 {
+                        format!("{}{dirty}{cloud} - rustudio", self.game.doc.title)
+                    } else {
+                        format!("{}{dirty}", self.game.doc.title)
+                    };
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(text).color(theme::TEXT_DIM)).truncate(),
+                    );
+                    if let Some((_, s)) = self.cloud.status.as_ref().filter(|_| self.game.doc.cloud.is_some()) {
+                        r.on_hover_text(s.describe());
                     }
-                    None => String::new(),
-                };
-                let r = ui.label(RichText::new(format!("{}{dirty}{cloud} - rustudio", self.game.doc.title)).color(theme::TEXT_DIM));
-                if let Some((_, s)) = self.cloud.status.as_ref().filter(|_| self.game.doc.cloud.is_some()) {
-                    r.on_hover_text(s.describe());
-                }
-            });
+                });
+            }
         });
         if let Some(a) = chosen {
             self.ui_action(&ctx, &a);

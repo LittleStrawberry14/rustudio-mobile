@@ -79,6 +79,15 @@ pub fn apply(ctx: &egui::Context) {
     // egui's default floats them over it, covering the right edge of rows
     // (values, checkboxes, buttons) so they can't be clicked.
     style.spacing.scroll = egui::style::ScrollStyle::solid();
+    #[cfg(target_os = "android")]
+    {
+        use egui::{FontFamily, FontId, TextStyle};
+        style.text_styles.insert(TextStyle::Small, FontId::new(11.5, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Body, FontId::new(14.5, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Button, FontId::new(14.5, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Heading, FontId::new(20.0, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Monospace, FontId::new(14.0, FontFamily::Monospace));
+    }
     ctx.set_global_style(style);
 }
 

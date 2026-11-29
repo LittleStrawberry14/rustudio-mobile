@@ -1,21 +1,40 @@
 //! System keyring entries for the signed-in session and saved accounts.
 //! Legacy publishing-key entries remain accessible for older clients.
 
-use crate::{Error, Result};
+#[cfg(not(target_os = "android"))]
+use crate::Error;
+use crate::Result;
 
+#[cfg(not(target_os = "android"))]
 const SERVICE: &str = "rustudio";
 const API_KEY_USER: &str = "roblox-open-cloud-api-key";
 /// Left behind by OAuth sign-in before the cookie session; removed on sight.
 const OLD_OAUTH_USER: &str = "roblox-oauth-tokens";
 
+#[cfg(not(target_os = "android"))]
 fn entry(user: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, user)
         .map_err(|e| Error(format!("system keyring unavailable: {e}")))
 }
 
+#[cfg(target_os = "android")]
+fn secret_path(user: &str) -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::config_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("rustudio")
+        .join("secrets");
+    let safe: String = user
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    base.join(safe)
+}
+
 /// The secret stored for `user` under service `rustudio`, if any. Raw
 /// bytes, so Windows (which stores a password as UTF-16) fits twice as much.
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_os = "android")))]
 pub(crate) fn load(user: &str) -> Result<Option<Vec<u8>>> {
     match entry(user)?.get_secret() {
         Ok(v) => Ok(Some(v)),
@@ -24,16 +43,49 @@ pub(crate) fn load(user: &str) -> Result<Option<Vec<u8>>> {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "android"))]
+pub(crate) fn load(user: &str) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(secret_path(user)) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(all(not(test), not(target_os = "android")))]
 pub(crate) fn save(user: &str, secret: &[u8]) -> Result<()> {
     entry(user)?.set_secret(secret)?;
     Ok(())
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "android"))]
+pub(crate) fn save(user: &str, secret: &[u8]) -> Result<()> {
+    let p = secret_path(user);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&p, secret)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[cfg(all(not(test), not(target_os = "android")))]
 pub(crate) fn delete(user: &str) -> Result<()> {
     match entry(user)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(all(not(test), target_os = "android"))]
+pub(crate) fn delete(user: &str) -> Result<()> {
+    match std::fs::remove_file(secret_path(user)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
@@ -66,35 +118,23 @@ pub(crate) fn delete(user: &str) -> Result<()> {
 pub struct PublishKeyStore;
 
 impl PublishKeyStore {
-    fn entry(user: &str) -> Result<keyring::Entry> {
-        entry(user)
-    }
-
     pub fn save(key: &str) -> Result<()> {
-        Self::entry(API_KEY_USER)?.set_password(key.trim())?;
-        Ok(())
+        save(API_KEY_USER, key.trim().as_bytes())
     }
 
     /// The saved publishing key, if any.
     pub fn load() -> Result<Option<String>> {
-        match Self::entry(API_KEY_USER)?.get_password() {
-            Ok(s) => Ok(Some(s).filter(|k| !k.trim().is_empty())),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(load(API_KEY_USER)?
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|k| !k.trim().is_empty()))
     }
 
     pub fn clear() -> Result<()> {
-        match Self::entry(API_KEY_USER)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        delete(API_KEY_USER)
     }
 
     /// Deletes the OAuth tokens an older rustudio saved.
     pub fn forget_oauth_tokens() {
-        if let Ok(e) = Self::entry(OLD_OAUTH_USER) {
-            let _ = e.delete_credential();
-        }
+        let _ = delete(OLD_OAUTH_USER);
     }
 }

@@ -123,7 +123,7 @@ fn keyring_disabled() -> bool {
 /// rustudio key roblox-cookie`, plus `user <id>` for saved accounts). The
 /// keyring crate looks items up by `service` and `username`, so it doesn't
 /// see them. One is read once, moved into the keyring and then removed.
-#[cfg(all(unix, not(target_os = "macos"), not(test)))]
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(test)))]
 mod legacy {
     use super::Cookie;
     use std::process::{Command, Stdio};
@@ -154,7 +154,7 @@ mod legacy {
 }
 
 /// Nothing was ever stored with `secret-tool` here.
-#[cfg(not(any(all(unix, not(target_os = "macos")), test)))]
+#[cfg(not(any(all(unix, not(target_os = "macos"), not(target_os = "android")), test)))]
 mod legacy {
     use super::Cookie;
 

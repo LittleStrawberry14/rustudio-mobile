@@ -605,6 +605,7 @@ end
 local function load_sequence(id)
     if sequences[id] ~= nil then return sequences[id] or nil end
     local kfs = registered[id]
+    local owned_model = nil
     local temporary = string.find(id, "rbxtemp", 1, true)
     local n = tonumber(string.match(id, "(%d+)%s*$"))
     if not kfs and not temporary then
@@ -616,6 +617,7 @@ local function load_sequence(id)
                 -- clips on either side, without InsertService.
                 local ok, model = pcall(__rs_anim_asset, n)
                 if ok and model then
+                    owned_model = model
                     kfs = model:FindFirstChildWhichIsA("KeyframeSequence", true)
                         or model:FindFirstChildWhichIsA("CurveAnimation", true)
                     if model:IsA("AnimationClip") then kfs = model end
@@ -625,7 +627,19 @@ local function load_sequence(id)
     end
     local seq = kfs and parse_sequence(kfs) or false
     -- The clip's authoring rig, for retargeting (anim_retarget.rs).
-    if seq then seq.rig = kfs:FindFirstChildOfClass("AnimationRigData") end
+    if seq then
+        local rig = kfs:FindFirstChildOfClass("AnimationRigData")
+        if rig and owned_model then rig.Parent = nil end
+        seq.rig = rig
+    end
+    if owned_model then
+        pcall(function() owned_model:Destroy() end)
+    end
+    -- KeyframeSequences are converted straight into Rust `Seq` by anim_tracks.rs
+    -- and never read back from Lua; only keep curves or registered/failed entries.
+    if seq and not seq.curve and not registered[id] then
+        return seq
+    end
     sequences[id] = seq
     -- Roblox's Output line for a clip that didn't come (not public, not
     -- the signed-in account's, or no such asset): the track then never
@@ -647,6 +661,7 @@ end
 -- (src/domains/anim_tracks.rs); it loads sequences through `__rs_anim_load`
 -- and samples CurveAnimation joints through `__rs_anim_sample`.
 __rs_anim_load = load_sequence
+function __rs_anim_is_registered(id) return registered[id] ~= nil end
 local function curve_pose(list, t)
     local position, rotation = Vector3.zero, CFrame.new()
     for name, c in list.curves do

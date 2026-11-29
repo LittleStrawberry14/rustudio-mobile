@@ -1882,6 +1882,19 @@ impl Gui {
         self.last_wheel_sunk
     }
 
+    /// Whether a touch at screen point `p` lands on a GUI object that sinks
+    /// input (`Active`, button, or TextBox). Used for Android multi-touch so
+    /// secondary fingers (e.g., thumbstick + jump/fire button) get accurate
+    /// `gameProcessedEvent`.
+    pub fn sinks_touch_at(&self, p: Pos2) -> bool {
+        let p = self.pointer_map.map_or(p, |m| m * p);
+        self.hits.iter().rev().any(|h| {
+            h.sink
+                && point_in_quad(&h.quad, p)
+                && h.clip.is_none_or(|c| point_in_quad(&c, p))
+        })
+    }
+
     /// Whether a mouse wheel at screen point `p` lands on a GUI object that
     /// consumes scroll / pointer input (an Active/sink object, ScrollingFrame, or UIPageLayout).
     pub fn sinks_wheel_at(&self, p: Pos2) -> bool {
@@ -1914,6 +1927,172 @@ impl Gui {
             self.events.push(GuiEvent::Fire(t.r, "MouseButton1Up", vec![GuiArg::Num(x as f64), GuiArg::Num(y as f64)]));
         }
         self.events.push(GuiEvent::Fire(t.r, "InputEnded", vec![GuiArg::Input { button: 1, began: false, x, y }]));
+    }
+
+    /// Processes a batch of real multi-touch finger events `(engine_id, phase, screen_pos)`
+    /// where `phase`: `0 = Began`, `1 = Changed/Move`, `2 = Ended/Cancelled`.
+    /// Fires per-finger `InputBegan`/`InputChanged`/`InputEnded` and button `MouseButton1Down`/
+    /// `MouseButton1Up`/`MouseButton1Click`/`Activated` independently so holding a thumbstick
+    /// while tapping Jump or dragging the camera works cleanly without fighting over egui's
+    /// single primary pointer. Returns `(engine_id, hit_gui_sink)` per input touch.
+    pub fn input_touches(
+        &mut self,
+        ctx: &egui::Context,
+        rect: Rect,
+        touches: &[(u32, u8, Pos2)],
+    ) -> Vec<(u32, bool)> {
+        let map = self.pointer_map;
+        let bounds = self.device.map_or(rect, |f| f.screen);
+        let inset = self.input_inset.unwrap_or(mech::GUI_TOP_INSET);
+        let gui_xy = |p: Pos2| (p.x - rect.left(), p.y - rect.top() - inset);
+        let mut results = Vec::with_capacity(touches.len());
+        let mut any_sink = false;
+        for &(id, phase, raw_pos) in touches {
+            let p = map.map_or(raw_pos, |m| m * raw_pos);
+            let in_bounds = bounds.contains(p);
+            let under: Vec<Hit> = if in_bounds {
+                self.hits
+                    .iter()
+                    .filter(|h| {
+                        point_in_quad(&h.quad, p) && h.clip.is_none_or(|c| point_in_quad(&c, p))
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let top = under.iter().rev().find(|h| h.sink).cloned();
+            let (x, y) = gui_xy(p);
+            let input = GuiArg::Touch {
+                id,
+                state: phase,
+                x,
+                y,
+            };
+            match phase {
+                0 => {
+                    // Began
+                    let hit_sink = top.is_some();
+                    any_sink |= hit_sink;
+                    if let Some(f) = self
+                        .focus
+                        .filter(|f| top.as_ref().is_none_or(|t| t.r != *f))
+                    {
+                        let mut sh = super::share();
+                        sh.focus_events.push((f, false, false, Some((1, x, y))));
+                        sh.focus = None;
+                        sh.tb_cursor.insert(f, -1);
+                        sh.tb_sel.insert(f, -1);
+                        self.focus = None;
+                        self.tb_cursor = -1;
+                        self.tb_sel = -1;
+                        self.tb_selecting = None;
+                        self.tb_held_key = None;
+                    }
+                    for h in &under {
+                        self.events
+                            .push(GuiEvent::Fire(h.r, "InputBegan", vec![input.clone()]));
+                    }
+                    if let Some(t) = &top {
+                        self.touch_pressed.insert(id, (t.r, t.button));
+                        super::share().pressed = Some(t.r);
+                        self.events.push(GuiEvent::GuiStateChanged(t.r));
+                        if t.button {
+                            self.events.push(GuiEvent::Fire(
+                                t.r,
+                                "MouseButton1Down",
+                                vec![GuiArg::Num(x as f64), GuiArg::Num(y as f64)],
+                            ));
+                        }
+                        if t.textbox {
+                            let now_s = ui_time(ctx);
+                            let click_pos = self.textbox_pos_from_screen(t.r, p);
+                            self.tb_blink = now_s;
+                            if self.focus != Some(t.r) {
+                                self.focus = Some(t.r);
+                                let pos = click_pos.unwrap_or(1);
+                                self.tb_cursor = pos as i32;
+                                self.tb_sel = -1;
+                                self.tb_held_key = None;
+                                let mut sh = super::share();
+                                sh.tb_focus_click = click_pos.map(|cp| (t.r, cp));
+                                sh.focus_events.push((t.r, true, false, Some((1, x, y))));
+                                sh.focus = Some(t.r);
+                                sh.tb_cursor.insert(t.r, self.tb_cursor);
+                                sh.tb_sel.insert(t.r, -1);
+                            }
+                        }
+                    }
+                    results.push((id, hit_sink));
+                }
+                1 => {
+                    // Moved
+                    let pressed_r = self.touch_pressed.get(&id).map(|&(r, _)| r);
+                    let hit_sink = pressed_r.is_some() || top.is_some();
+                    any_sink |= hit_sink;
+                    let mut fired_pressed = false;
+                    for h in &under {
+                        if Some(h.r) == pressed_r {
+                            fired_pressed = true;
+                        }
+                        self.events
+                            .push(GuiEvent::Fire(h.r, "InputChanged", vec![input.clone()]));
+                    }
+                    if let Some(pr) = pressed_r {
+                        if !fired_pressed {
+                            self.events
+                                .push(GuiEvent::Fire(pr, "InputChanged", vec![input.clone()]));
+                        }
+                    }
+                    results.push((id, hit_sink));
+                }
+                _ => {
+                    // Ended / Cancelled
+                    let pressed_entry = self.touch_pressed.remove(&id);
+                    let pressed_r = pressed_entry.map(|(r, _)| r);
+                    let pressed_is_button = pressed_entry.is_some_and(|(_, b)| b);
+                    let hit_sink = pressed_r.is_some() || top.is_some();
+                    any_sink |= hit_sink;
+                    let mut fired_pressed = false;
+                    for h in &under {
+                        if Some(h.r) == pressed_r {
+                            fired_pressed = true;
+                        }
+                        self.events
+                            .push(GuiEvent::Fire(h.r, "InputEnded", vec![input.clone()]));
+                    }
+                    if let Some(pr) = pressed_r {
+                        if !fired_pressed {
+                            self.events
+                                .push(GuiEvent::Fire(pr, "InputEnded", vec![input.clone()]));
+                        }
+                        if self.touch_pressed.is_empty() {
+                            super::share().pressed = None;
+                        }
+                        self.events.push(GuiEvent::GuiStateChanged(pr));
+                        if pressed_is_button || self.hits.iter().any(|h| h.r == pr && h.button) {
+                            self.events.push(GuiEvent::Fire(
+                                pr,
+                                "MouseButton1Up",
+                                vec![GuiArg::Num(x as f64), GuiArg::Num(y as f64)],
+                            ));
+                            if top.as_ref().is_some_and(|t| t.r == pr) {
+                                self.events.push(GuiEvent::Fire(pr, "MouseButton1Click", vec![]));
+                                self.events.push(GuiEvent::Fire(
+                                    pr,
+                                    "Activated",
+                                    vec![input.clone(), GuiArg::Num(1.0)],
+                                ));
+                                self.last_click = Some(pr);
+                            }
+                        }
+                    }
+                    results.push((id, hit_sink));
+                }
+            }
+        }
+        self.last_over_sink = any_sink || !self.touch_pressed.is_empty();
+        results
     }
 
     pub fn input(&mut self, ctx: &egui::Context, resp: &egui::Response, rect: Rect) -> bool {
@@ -1967,10 +2146,31 @@ impl Gui {
         // (a simulated device: window points to its points, where it was laid
         // out; a finger touches only while pressed: no hover)
         let map = self.pointer_map;
-        let touching = self.touch_id.is_none()
-            || ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released() || i.pointer.primary_pressed());
+        let (touch_edge_pos, any_touch_or_btn) = ctx.input(|i| {
+            let edge_pos = i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton { pos, .. } | egui::Event::Touch { pos, .. } => Some(*pos),
+                _ => None,
+            });
+            let active = i.pointer.primary_down()
+                || i.pointer.primary_released()
+                || i.pointer.primary_pressed()
+                || edge_pos.is_some();
+            (edge_pos, active)
+        });
+        let touching = self.touch_id.is_none() || any_touch_or_btn;
         let bounds = self.device.map_or(rect, |f| f.screen);
-        let pointer = self.pointer_override.or(resp.hover_pos())
+        let pointer = self
+            .pointer_override
+            .or(resp.hover_pos())
+            .or_else(|| {
+                if touching {
+                    touch_edge_pos.or_else(|| {
+                        ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+                    })
+                } else {
+                    None
+                }
+            })
             .map(|p| map.map_or(p, |m| m * p))
             .filter(|p| bounds.contains(*p) && touching);
         let under: Vec<Hit> = match pointer {

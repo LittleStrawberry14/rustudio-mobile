@@ -267,6 +267,14 @@ pub fn wgpu_options(bench_mode: bool) -> egui_wgpu::WgpuConfiguration {
     egui_wgpu::WgpuConfiguration {
         wgpu_setup: {
             let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+            #[cfg(target_os = "android")]
+            {
+                // Disable VK_EXT_debug_utils / vkSetDebugUtilsObjectNameEXT on Android:
+                // some mobile Vulkan drivers (and emulator vulkan.ranchu.so) SIGSEGV in
+                // vk_common_SetDebugUtilsObjectNameEXT on swapchain views, and skipping
+                // debug naming removes per-frame driver overhead.
+                setup.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty();
+            }
             let descriptor = setup.device_descriptor.clone();
             // A real GPU before a software one, a native API before
             // OpenGL (gpu_caps::rank_adapters): on Windows an HD 4600's GL
@@ -309,7 +317,9 @@ pub fn wgpu_options(bench_mode: bool) -> egui_wgpu::WgpuConfiguration {
         surface: egui_wgpu::SurfaceConfig {
             // No vsync when measuring or driven for captures: a shot waits
             // for a few frames after each camera move.
-            present_mode: if bench_mode || std::env::var_os("RUSTUDIO_CONTROL").is_some() {
+            present_mode: if cfg!(target_os = "android") {
+                egui_wgpu::wgpu::PresentMode::AutoVsync
+            } else if bench_mode || std::env::var_os("RUSTUDIO_CONTROL").is_some() {
                 egui_wgpu::wgpu::PresentMode::AutoNoVsync
             } else if interactive_mailbox() {
                 // Studio presents without waiting for the refresh (its

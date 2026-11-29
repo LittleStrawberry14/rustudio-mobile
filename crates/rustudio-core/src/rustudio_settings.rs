@@ -393,6 +393,14 @@ pub const OPTS: &[Opt] = &[
         kind: OptKind::Bool,
     },
     Opt {
+        key: "mobile_ui",
+        cat: "Interface",
+        label: "Mobile UI (touch-first layout)",
+        desc: "Switches the editor to a dedicated touch-first mobile interface with a full-screen 3D viewport, floating tool rail, edit fly joystick, and slide-over Explorer/Properties/Output drawers. Opt-in; switch back anytime from the menu.",
+        env: "RUSTUDIO_MOBILE_UI",
+        kind: OptKind::Bool,
+    },
+    Opt {
         key: "update_check",
         cat: "Updates",
         label: "Check for updates on start",
@@ -622,6 +630,38 @@ pub fn resolve_core_scripts(env: Option<&str>, saved: Option<&Value>) -> bool {
 
 pub fn core_scripts() -> bool {
     resolve_core_scripts(env("RUSTUDIO_CORE_SCRIPTS").as_deref(), saved("core_scripts").as_ref())
+}
+
+/// Touch-first Mobile UI (`RUSTUDIO_MOBILE_UI`, else saved `mobile_ui`,
+/// default on for Android and off on desktop).
+pub fn mobile_ui() -> bool {
+    if let Some(v) = env("RUSTUDIO_MOBILE_UI") {
+        let v = v.trim();
+        return !(v.is_empty() || v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off"));
+    }
+    saved("mobile_ui")
+        .as_ref()
+        .and_then(Value::as_bool)
+        .unwrap_or(cfg!(target_os = "android"))
+}
+
+pub fn set_mobile_ui(on: bool) {
+    set("mobile_ui", Some(Value::Bool(on)));
+    flush();
+}
+
+/// Persisted Android screen orientation lock (`0 = Auto`, `1 = Landscape`, `2 = Portrait`).
+pub fn android_orientation() -> u8 {
+    saved("android_orientation")
+        .as_ref()
+        .and_then(Value::as_u64)
+        .map(|v| (v as u8).min(2))
+        .unwrap_or(0)
+}
+
+pub fn set_android_orientation(mode: u8) {
+    set("android_orientation", Some(Value::from(mode.min(2))));
+    flush();
 }
 
 /// True only when the user explicitly forced CoreScripts on via

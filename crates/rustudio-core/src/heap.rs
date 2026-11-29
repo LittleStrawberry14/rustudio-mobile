@@ -7,14 +7,29 @@
 //! it, where Windows fell by 1 GB. `malloc_trim` returns the free pages; it
 //! is called at the two moments a lot was just freed.
 
-/// Returns free heap pages to the system (glibc only; nothing elsewhere,
-/// where the allocator does it by itself).
+/// Returns free heap pages to the system (glibc `malloc_trim`, Android Bionic
+/// `mallopt(M_PURGE_ALL, 0)`).
 pub fn trim() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         // SAFETY: malloc_trim only releases memory the allocator holds free.
         unsafe {
             libc::malloc_trim(0);
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        // Android Bionic Scudo M_PURGE_ALL (-104) / M_PURGE (-101).
+        const M_PURGE_ALL: libc::c_int = -104;
+        const M_PURGE: libc::c_int = -101;
+        extern "C" {
+            fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
+        }
+        // SAFETY: mallopt purge only releases unused pages held by the allocator.
+        unsafe {
+            if mallopt(M_PURGE_ALL, 0) == 0 {
+                let _ = mallopt(M_PURGE, 0);
+            }
         }
     }
 }

@@ -2469,21 +2469,117 @@ impl Game {
                     }
                 }
             }
-            // (The open legacy egui menu covers the game's GUIs: they get no input.
-            // CoreScripts' SettingsHub is drawn by `gui` itself, so `gui.input` must run.)
-            if playing && !play.as_ref().is_some_and(|s| s.game.menu_open) {
-                let took = gui.input(&ctx, &resp, gui_rect);
-                if gui.wheel_sunk() {
-                    if let Some(s) = play.as_mut() {
-                        s.wheel_processed = true;
+        }
+        let touch_mode = self.touch_mode();
+        let mut real_touches: Vec<(egui::TouchId, egui::TouchPhase, Pos2)> = if touch_mode {
+            ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Touch { id, phase, pos, .. } => Some((*id, *phase, *pos)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        } else {
+            Vec::new()
+        };
+        // Safety net: if a platform dropped a touch end (e.g. system gesture /
+        // off-surface lift) and egui reports zero active touches and no pointer
+        // held, cleanly end any orphaned fingers so inputs can never stick.
+        if touch_mode
+            && real_touches.is_empty()
+            && self.multi_touch.has_active()
+            && ctx.input(|i| !i.any_touches() && !i.pointer.any_down())
+        {
+            for (tid, _, gpos) in self.multi_touch.active_fingers() {
+                let win_pos = egui::pos2(
+                    self.viewport_rect.min.x + gpos.x,
+                    self.viewport_rect.min.y + gpos.y + mech::GUI_TOP_INSET,
+                );
+                real_touches.push((tid, egui::TouchPhase::Cancel, win_pos));
+            }
+        }
+        let menu_open = self.play.as_ref().is_some_and(|s| s.game.menu_open);
+        // On a real touchscreen (Android), always stay on the real multi-touch
+        // path so synthetic `PointerButton` events never trigger mouse-emulated
+        // `TouchEmu` ghost fingers or double-fire GUI buttons.
+        let use_multi_touch = touch_mode
+            && !menu_open
+            && (self.native_touch_mode() || !real_touches.is_empty() || self.multi_touch.has_active());
+        self.multi_touch_active_frame = use_multi_touch;
+        self.multi_touch_frame_events.clear();
+        // (The open legacy egui menu covers the game's GUIs: they get no input.
+        // CoreScripts' SettingsHub is drawn by `gui` itself, so `gui.input` must run.)
+        if playing && !menu_open {
+            let took = if use_multi_touch {
+                let t = ctx.input(|i| i.time);
+                let mut gui_touches = Vec::with_capacity(real_touches.len());
+                let mut resolved = Vec::with_capacity(real_touches.len());
+                for (tid, phase, pos) in &real_touches {
+                    if let Some(id) = self.multi_touch.resolve_id(*tid, *phase) {
+                        let phase_u8 = match phase {
+                            egui::TouchPhase::Start => 0u8,
+                            egui::TouchPhase::Move => 1u8,
+                            egui::TouchPhase::End | egui::TouchPhase::Cancel => 2u8,
+                        };
+                        gui_touches.push((id, phase_u8, *pos));
+                        resolved.push((*tid, *phase, *pos, id));
                     }
                 }
-                gui.keyboard(&ctx, doc);
-                gui.navigate(&ctx, doc);
-                took
+                let gui_hits = self.gui.input_touches(&ctx, gui_rect, &gui_touches);
+                let mut hit_by_id: std::collections::HashMap<u32, bool> =
+                    std::collections::HashMap::with_capacity(gui_hits.len());
+                let mut any_took = false;
+                for (id, hit) in gui_hits {
+                    hit_by_id.insert(id, hit);
+                    any_took |= hit;
+                }
+                for (tid, phase, win_pos, id) in resolved {
+                    let xy = self.view_xy(win_pos);
+                    let gpos = egui::pos2(xy[0], xy[1] - mech::GUI_TOP_INSET);
+                    let events = self.multi_touch.feed(tid, phase, gpos, t);
+                    for e in events {
+                        use crate::touch::TouchEvent as T;
+                        let gpe = match &e {
+                            T::Began { id: eid, .. } => {
+                                let hit = hit_by_id.get(eid).copied().unwrap_or(false);
+                                self.touch_gpe.insert(*eid, hit);
+                                self.input_flip = crate::game::InputFlip::None;
+                                hit
+                            }
+                            T::Moved { id: eid, .. } => {
+                                self.touch_gpe.get(eid).copied().unwrap_or(false)
+                            }
+                            T::Ended { id: eid, .. } => {
+                                self.touch_gpe.remove(eid).unwrap_or(false)
+                            }
+                            _ => self
+                                .touch_gpe
+                                .get(&id)
+                                .copied()
+                                .unwrap_or_else(|| hit_by_id.get(&id).copied().unwrap_or(false)),
+                        };
+                        self.multi_touch_frame_events.push((e, gpe));
+                    }
+                }
+                any_took
             } else {
-                false
+                self.gui.input(&ctx, &resp, gui_rect)
+            };
+            if self.gui.wheel_sunk() {
+                if let Some(s) = self.play.as_mut() {
+                    s.wheel_processed = true;
+                }
             }
+            self.gui.keyboard(&ctx, &self.doc);
+            self.gui.navigate(&ctx, &self.doc);
+            took
+        } else {
+            if menu_open {
+                self.multi_touch.clear();
+            }
+            false
         }
     }
 

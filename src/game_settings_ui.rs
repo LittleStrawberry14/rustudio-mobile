@@ -1192,12 +1192,18 @@ impl Editor {
         let def_pos = screen.center() - def_size * 0.5;
 
         let mut window_open = true;
+        let screen = ctx.content_rect();
+        let max_w = (screen.width() - 16.0).max(260.0);
+        let max_h = (screen.height() - 24.0).max(240.0);
+        let def_size = egui::vec2(def_size.x.min(max_w), def_size.y.min(max_h));
+        let min_size = egui::vec2(720.0_f32.min(max_w), 460.0_f32.min(max_h));
         egui::Window::new("Experience Settings")
             .id(egui::Id::new("experience_settings_dialog"))
             .open(&mut window_open)
             .default_size(def_size)
             .default_pos(def_pos)
-            .min_size([720.0, 460.0])
+            .min_size(min_size)
+            .max_size(egui::vec2(max_w, max_h))
             .resizable(true)
             .collapsible(false)
             .frame(
@@ -1320,11 +1326,11 @@ impl Editor {
             self.open_roblox_destination(VersionType::Saved);
         }
         if pick_icon {
-            let d = rfd::AsyncFileDialog::new().add_filter("Image (PNG/JPG)", &["png", "jpg", "jpeg"]);
+            let d = crate::file_dialog::FileDialog::new().add_filter("Image (PNG/JPG)", &["png", "jpg", "jpeg"]);
             self.dialogs.start(Purpose::GameSettingsIcon, d, Kind::PickFile);
         }
         if pick_thumb {
-            let d = rfd::AsyncFileDialog::new().add_filter("Image (PNG/JPG)", &["png", "jpg", "jpeg"]);
+            let d = crate::file_dialog::FileDialog::new().add_filter("Image (PNG/JPG)", &["png", "jpg", "jpeg"]);
             self.dialogs.start(Purpose::GameSettingsThumbnail, d, Kind::PickFile);
         }
         if let Some(dp) = save_dev_product {

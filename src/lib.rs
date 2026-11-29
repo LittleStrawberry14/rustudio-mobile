@@ -18,6 +18,8 @@
 //! `src/main.rs` is the GUI entry point and calls [`run`].
 
 pub mod anim_editor;
+pub mod android_bridge;
+pub mod mobile_ui;
 pub mod command_bar;
 pub mod asset_manager;
 pub mod plugin_store;
@@ -1280,4 +1282,112 @@ pub fn run() -> eframe::Result<()> {
         std::process::exit(code);
     }
     r
+}
+
+/// Android entry point invoked from `crates/rustudio-android`'s `android_main`.
+#[cfg(target_os = "android")]
+pub fn run_android(android_app: android_activity::AndroidApp) -> eframe::Result<()> {
+    rustudio_core::profiler::alloc::CountingAlloc::mark_installed();
+    rustudio_core::profiler::set_build(option_env!("RUSTUDIO_GIT_SHA").unwrap_or(""));
+    // Don't check desktop GitHub release feeds on Android.
+    if std::env::var_os("RUSTUDIO_NO_UPDATE_CHECK").is_none() {
+        std::env::set_var("RUSTUDIO_NO_UPDATE_CHECK", "1");
+    }
+    rustudio_core::diagnostics::init();
+    log::info!(
+        "RusTudio Android {} ({}) on {}/{}",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("RUSTUDIO_GIT_SHA")
+            .or(option_env!("RUSTUDIO_GIT"))
+            .unwrap_or("unknown commit"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    rustudio_core::load_trace::init();
+    rustudio_core::crash::install();
+    studio_hooks::install();
+    let _ = rustudio_engine::runtime::process_start();
+    rustudio_engine::runtime::luau_flags();
+    rustudio_render::matpack::init_from_env();
+    studio_settings::init(true);
+    rustudio_core::rustudio_settings::init(true);
+    android_bridge::restore_saved_orientation();
+    rustudio_core::profiler::load_saved_config();
+
+    let harness = app::Harness {
+        run: run_harness::RunHarness {
+            shot_after: None,
+            log_out: None,
+            input: run_harness::HarnessInput {
+                actions: Vec::new(),
+                pointer: None,
+                shift: false,
+                mods: egui::Modifiers::NONE,
+            },
+            started: rustudio_core::sim_clock::now(),
+            held: 0.0,
+            screenshot: None,
+            screenshot_requested: false,
+            start_play: false,
+            camera: None,
+            shots: Vec::new(),
+            shot_next: 0,
+            shot_lines: Vec::new(),
+            from_play: false,
+            play_started: None,
+            play_game_time: None,
+            frame_ms: Vec::new(),
+            last_frame: None,
+            no_ui: false,
+            no_render: false,
+            show_core_gui: true,
+            show_core_gui_explicit: false,
+            end_after: None,
+            fail_on_error: false,
+            result: None,
+            end_value: None,
+            run_frames: Vec::new(),
+            run_last: None,
+            run_playing: false,
+            finished: false,
+            bench: None,
+            profile: None,
+        },
+        selftest: None,
+        ui_shots: None,
+        open_roblox: None,
+        team_create: None,
+        roblox_picker: None,
+        roblox_settings: false,
+        ui_due: Vec::new(),
+        overlays: false,
+        plugin_files: Vec::new(),
+        installed_plugins: Vec::new(),
+        plugin_dirs: Vec::new(),
+        no_plugins: false,
+        plugins_started: false,
+        device: None,
+    };
+
+    let wgpu_options = offscreen::wgpu_options(false);
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("RusTudio")
+        .with_app_id("com.rustudio.app");
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport,
+        wgpu_options,
+        android_app: Some(android_app),
+        ..Default::default()
+    };
+    // Open the Start Page on launch (with its mobile-friendly layout) so users
+    // can pick a template, open a cloud experience, or resume a recent file.
+    let demo = false;
+    native_loop::run(
+        "RusTudio",
+        options,
+        Box::new(move |cc: &eframe::CreationContext<'_>| {
+            Ok(Box::new(app::RustudioApp::new(cc, None, harness, demo)))
+        }),
+    )
 }

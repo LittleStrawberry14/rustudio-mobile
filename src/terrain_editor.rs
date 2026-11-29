@@ -611,8 +611,8 @@ impl Editor {
         if self.harness.selftest.is_some() {
             return;
         }
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]);
+        use crate::file_dialog::{FileDialog, Kind, Purpose};
+        let d = FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]);
         self.dialogs.start(Purpose::TerrainImage { height }, d, Kind::PickFile);
     }
 

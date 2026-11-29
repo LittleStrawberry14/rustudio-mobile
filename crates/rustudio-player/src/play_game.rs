@@ -2520,13 +2520,96 @@ impl Game {
                 self.emote_wheel(ui, rect, &mut slots);
             }
         }
-        // Mouse-as-touch on a simulated phone or tablet: the left button is
-        // a finger (UserInputService's Touch events and gestures), the Mouse
-        // object still hears Button1Down / Up (measured), and there is no
-        // right button, wheel or MouseButton input.
+        #[cfg(target_os = "android")]
+        {
+            self.android_touch_move = glam::Vec2::ZERO;
+            self.android_touch_jump = false;
+            if !menu
+                && rustudio_core::default_scripts::studio_dir().is_none()
+                && self.play.as_ref().is_some_and(|s| s.mode == rustudio_engine::runtime::RunMode::Play)
+            {
+                let pad_r = 56.0_f32;
+                let knob_r = 22.0_f32;
+                let pad_center = egui::pos2(rect.min.x + 28.0 + pad_r, rect.max.y - 28.0 - pad_r);
+                let pad_rect = egui::Rect::from_center_size(pad_center, egui::vec2(pad_r * 2.2, pad_r * 2.2));
+                let pad_resp = ui.interact(pad_rect, ui.id().with("android_thumbstick"), egui::Sense::drag());
+
+                let mut knob_offset = egui::Vec2::ZERO;
+                if pad_resp.dragged() || pad_resp.is_pointer_button_down_on() {
+                    if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                        let d = p - pad_center;
+                        let len = d.length();
+                        let clamped = if len > pad_r { d * (pad_r / len) } else { d };
+                        knob_offset = clamped;
+                        self.android_touch_move = glam::Vec2::new(clamped.x / pad_r, -clamped.y / pad_r);
+                        ctx.request_repaint();
+                    }
+                }
+
+                // Draw translucent Roblox-style thumbstick
+                painter.circle_filled(pad_center, pad_r, Color32::from_rgba_unmultiplied(18, 22, 30, 96));
+                painter.circle_stroke(pad_center, pad_r, Stroke::new(2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 110)));
+                painter.circle_filled(pad_center + knob_offset, knob_r, Color32::from_rgba_unmultiplied(235, 240, 250, 175));
+
+                // Draw translucent Jump button bottom-right
+                let jump_r = 38.0_f32;
+                let jump_center = egui::pos2(rect.max.x - 32.0 - jump_r, rect.max.y - 32.0 - jump_r);
+                let jump_rect = egui::Rect::from_center_size(jump_center, egui::vec2(jump_r * 2.0, jump_r * 2.0));
+                let jump_resp = ui.interact(jump_rect, ui.id().with("android_jump"), egui::Sense::click_and_drag());
+                let jumping = jump_resp.is_pointer_button_down_on() || jump_resp.dragged();
+                self.android_touch_jump = jumping;
+                if jumping {
+                    ctx.request_repaint();
+                }
+                let j_bg = if jumping {
+                    Color32::from_rgba_unmultiplied(66, 136, 240, 175)
+                } else {
+                    Color32::from_rgba_unmultiplied(18, 22, 30, 110)
+                };
+                painter.circle_filled(jump_center, jump_r, j_bg);
+                painter.circle_stroke(jump_center, jump_r, Stroke::new(2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 130)));
+                painter.text(
+                    jump_center,
+                    egui::Align2::CENTER_CENTER,
+                    "JUMP",
+                    egui::FontId::proportional(13.0),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 225),
+                );
+            }
+        }
+        // Touch input: on real touchscreens (Android), real multi-touch
+        // `egui::Event::Touch` events were already processed in `draw_view_gui`
+        // with per-finger GUI hit-testing. Otherwise fall back to `TouchEmu`
+        // mouse-as-touch for desktop Device Simulator.
         let mut touch_events = Vec::new();
         if self.touch_mode() {
-            if let Some((centre, screen)) = self.touch_frame() {
+            if self.multi_touch_active_frame || self.native_touch_mode() {
+                if !self.touch.fingers().is_empty() {
+                    let t = ctx.input(|i| i.time);
+                    if let Some((centre, screen)) = self.touch_frame() {
+                        let flush = self.touch.step(crate::touch::PointerSample {
+                            t,
+                            pos: None,
+                            down: false,
+                            alt: false,
+                            shift: false,
+                            centre,
+                            screen,
+                        });
+                        for e in flush {
+                            let gpe = match &e {
+                                crate::touch::TouchEvent::Ended { id, .. } => {
+                                    self.touch_gpe.remove(id).unwrap_or(false)
+                                }
+                                _ => false,
+                            };
+                            touch_events.push((e, gpe));
+                        }
+                    }
+                    self.touch = Default::default();
+                }
+                touch_events.extend(std::mem::take(&mut self.multi_touch_frame_events));
+            } else if let Some((centre, screen)) = self.touch_frame() {
                 let (alt, shift, down, t) = ctx.input(|i| (i.modifiers.alt, i.modifiers.shift, i.pointer.primary_down(), i.time));
                 let pos = ctx
                     .input(|i| i.pointer.latest_pos())
@@ -2561,9 +2644,11 @@ impl Game {
             }
             uis.clear();
             buttons.retain(|(b, _)| *b == 1);
-        } else if !self.touch.fingers().is_empty() {
+        } else if !self.touch.fingers().is_empty() || self.multi_touch.has_active() {
             self.touch = Default::default();
             self.touch_gpe.clear();
+            self.multi_touch.clear();
+            self.multi_touch_frame_events.clear();
         }
         // A click on a console gives it a keyboard and mouse (measured; a
         // key on a phone: game_keys).

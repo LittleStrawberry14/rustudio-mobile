@@ -596,19 +596,36 @@ pub fn headshots(user_ids: &[u64]) -> Result<Vec<(u64, Vec<u8>)>> {
     if user_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let agent = session::session_agent();
+    use std::time::Duration;
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(5)
+        .timeout_resolve(Some(Duration::from_secs(10)))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .user_agent(concat!(
+            "Mozilla/5.0 (X11; Linux x86_64) rustudio/",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .build();
+    let agent = ureq::Agent::from(config);
     let ids: Vec<String> = user_ids.iter().map(|i| i.to_string()).collect();
     let url = format!(
         "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={}&size=150x150&format=Png&isCircular=false",
         ids.join(",")
     );
-    let text = agent.get(&url).call()?.body_mut().read_to_string()?;
+    let mut meta_resp = agent.get(&url).call()?;
+    let status = meta_resp.status().as_u16();
+    let text = meta_resp.body_mut().read_to_string()?;
+    if status != 200 {
+        return Err(Error::new(format!("avatar-headshot HTTP {status}")));
+    }
     let v: serde_json::Value = serde_json::from_str(&text)?;
     let mut out = Vec::new();
     for t in v.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
         let (Some(id), Some(img)) = (
             t.get("targetId").and_then(|x| x.as_u64()),
-            t.get("imageUrl").and_then(|x| x.as_str()),
+            t.get("imageUrl").and_then(|x| x.as_str()).filter(|s| !s.is_empty()),
         ) else {
             continue;
         };

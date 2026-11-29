@@ -326,6 +326,8 @@ pub struct Editor {
     pub dialogs: crate::file_dialog::Dialogs,
     /// Studio's chrome: ribbon tab, run type, panel toggles, popups (src/studio_ui.rs).
     pub ui: crate::studio_ui::UiState,
+    /// Opt-in touch-first Mobile Studio UI & Edit fly joystick state (src/mobile_ui.rs).
+    pub mobile_ui: crate::mobile_ui::MobileUiState,
     /// View > Screenshot waiting for the frame.
     pub pending_user_shot: Option<PathBuf>,
     /// The Start Page (src/start_page.rs): shown when nothing is open.
@@ -380,6 +382,11 @@ pub fn default_dock() -> DockState<Tab> {
 
 pub fn default_dock_for(choices: rustudio_core::rustudio_settings::BuiltinToolChoices) -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Viewport]);
+    if cfg!(target_os = "android") {
+        // On phones/tablets, give the 3D viewport the full screen by default;
+        // Explorer, Properties, Output and Toolbox remain one tap away.
+        return dock;
+    }
     let none = HashMap::new();
     for t in [Tab::Explorer, Tab::Properties, Tab::Output] {
         crate::panels::place(&mut dock, t, &none);
@@ -519,6 +526,7 @@ impl RustudioApp {
                 Box::new(crate::plugin_store::runtime::HostBridge::default()),
             ),
             ui: crate::studio_ui::UiState::default(),
+            mobile_ui: crate::mobile_ui::MobileUiState::default(),
             pending_user_shot: None,
             start: Default::default(),
             game_settings: Default::default(),
@@ -1005,8 +1013,8 @@ impl Editor {
     }
 
     pub fn open_folder_dialog(&mut self) {
-        use crate::file_dialog::{Kind, Purpose};
-        self.dialogs.start(Purpose::OpenFolder, rfd::AsyncFileDialog::new(), Kind::PickFolder);
+        use crate::file_dialog::{FileDialog, Kind, Purpose};
+        self.dialogs.start(Purpose::OpenFolder, FileDialog::new(), Kind::PickFolder);
     }
 
     /// A file dialog closed: act on its answer.
@@ -1062,8 +1070,8 @@ impl Editor {
     }
 
     pub fn open_dialog(&mut self) {
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter("Roblox place or model", &["rbxl", "rbxlx", "rbxm", "rbxmx"]);
+        use crate::file_dialog::{FileDialog, Kind, Purpose};
+        let d = FileDialog::new().add_filter("Roblox place or model", &["rbxl", "rbxlx", "rbxm", "rbxmx"]);
         self.dialogs.start(Purpose::OpenPlace, d, Kind::PickFile);
     }
 
@@ -1097,8 +1105,8 @@ impl Editor {
             DocKind::Place => "place.rbxl",
             DocKind::Model => "model.rbxm",
         };
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter(name, exts).set_file_name(default);
+        use crate::file_dialog::{FileDialog, Kind, Purpose};
+        let d = FileDialog::new().add_filter(name, exts).set_file_name(default);
         self.dialogs.start(Purpose::SaveAs, d, Kind::SaveFile);
     }
 
@@ -1110,8 +1118,8 @@ impl Editor {
     }
 
     pub fn insert_from_file(&mut self) {
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter("Roblox model", &["rbxm", "rbxmx"]);
+        use crate::file_dialog::{FileDialog, Kind, Purpose};
+        let d = FileDialog::new().add_filter("Roblox model", &["rbxm", "rbxmx"]);
         self.dialogs.start(Purpose::InsertModel, d, Kind::PickFile);
     }
 
@@ -1136,8 +1144,8 @@ impl Editor {
             self.warn("Select something to save as a model");
             return;
         }
-        use crate::file_dialog::{Kind, Purpose};
-        let d = rfd::AsyncFileDialog::new().add_filter("Roblox model", &["rbxm", "rbxmx"]).set_file_name("model.rbxm");
+        use crate::file_dialog::{FileDialog, Kind, Purpose};
+        let d = FileDialog::new().add_filter("Roblox model", &["rbxm", "rbxmx"]).set_file_name("model.rbxm");
         self.dialogs.start(Purpose::SaveSelection(self.game.doc.selection.clone()), d, Kind::SaveFile);
     }
 
@@ -1775,10 +1783,17 @@ impl Editor {
 impl Editor {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         self.hud.status_drawn = true;
+        let narrow = ui.available_width() < 640.0;
+        let medium = ui.available_width() < 860.0;
         ui.horizontal(|ui| {
             self.live_status_ui(ui);
             let sel = self.game.doc.selection.len();
             if let Some(s) = self.game.play_status() {
+                let s = if narrow && s.len() > 26 {
+                    format!("{}…", &s[..25])
+                } else {
+                    s
+                };
                 ui.label(RichText::new(format!("● {s}")).color(theme::ERROR).strong());
                 ui.separator();
             }
@@ -1789,20 +1804,24 @@ impl Editor {
             } else {
                 self.tool.label()
             };
-            ui.label(RichText::new(format!("{tool_label} tool")).color(theme::ACCENT));
+            ui.label(RichText::new(if narrow { tool_label.to_string() } else { format!("{tool_label} tool") }).color(theme::ACCENT));
             ui.separator();
-            ui.label(format!("{sel} selected"));
-            ui.separator();
-            ui.label(format!("{} parts", self.game.scene.parts.len()));
-            ui.separator();
-            let p = self.game.cam.pos;
-            ui.label(format!("Camera {:.1}, {:.1}, {:.1}", p.x, p.y, p.z));
-            ui.separator();
-            ui.label(if self.game.snap_move {
-                format!("Snap {} st / {}°", self.game.move_inc, self.game.rotate_inc)
-            } else {
-                "Snap off".into()
-            });
+            ui.label(format!("{sel} sel"));
+            if !narrow {
+                ui.separator();
+                ui.label(format!("{} parts", self.game.scene.parts.len()));
+            }
+            if !medium {
+                ui.separator();
+                let p = self.game.cam.pos;
+                ui.label(format!("Camera {:.1}, {:.1}, {:.1}", p.x, p.y, p.z));
+                ui.separator();
+                ui.label(if self.game.snap_move {
+                    format!("Snap {} st / {}°", self.game.move_inc, self.game.rotate_inc)
+                } else {
+                    "Snap off".into()
+                });
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(format!("{:.0} fps", self.fps)).color(theme::TEXT_DIM));
             });
@@ -1993,7 +2012,7 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn show_pop_out_button(&self, tab: &Tab) -> bool {
-        *tab != Tab::Viewport
+        !cfg!(target_os = "android") && *tab != Tab::Viewport
     }
 
     // The button: its own OS window and back (dragging a tab out floats it
@@ -2277,6 +2296,7 @@ impl eframe::App for RustudioApp {
         if let Some(u) = self.ed.harness.ui_shots.as_mut() {
             u.inject(raw);
         }
+        crate::android_bridge::inject_ime_events(raw);
         if self.ed.game.play_game_input() && ctx.memory(|m| m.focused().is_none()) {
             rustudio_player::keys::PhysicalKeys::keep_tab_for_game(raw);
         }
@@ -2436,7 +2456,38 @@ impl RustudioApp {
         for p in crate::macos::take_opened() {
             ed.request(PendingAction::Open(Some(p)));
         }
+        ed.dialogs.show_ui(&ctx);
         ed.poll_file_dialogs();
+        // Android Back button & memory trim handling.
+        if crate::android_bridge::take_back_pressed() {
+            if ed.mobile_handle_back() {
+                // handled
+            } else if ed.game.is_playing() {
+                ed.game.android_back();
+            } else if ed.game.account.open {
+                ed.game.account.open = false;
+            } else if ed.cloud.open {
+                ed.cloud.open = false;
+            } else if ed.ui.studio_settings.open {
+                ed.ui.studio_settings.open = false;
+            }
+        }
+        if let Some(level) = crate::android_bridge::take_trim_memory() {
+            log::info!("Android onTrimMemory(level={level})");
+            // Android rarely invokes desktop `on_exit` before killing a
+            // backgrounded app, so flush persisted settings & layout whenever
+            // the UI moves to background / trims memory.
+            crate::studio_settings::flush();
+            rustudio_core::rustudio_settings::flush();
+            crate::plugin_host::widgets_ui::save_layout();
+            if let Some(s) = self.layout.as_mut() {
+                s.save(&self.dock, &self.panels, ed);
+            }
+            rustudio_render::pipeline_cache::save(false);
+            rustudio_engine::runtime::domains::media::trim_pcm_cache();
+            rustudio_core::heap::trim();
+        }
+        crate::android_bridge::sync_keyboard(ctx.egui_wants_keyboard_input());
         if let crate::update::Action::Restart = self.updater.show(&ctx) {
             ed.request(PendingAction::Restart);
         }
@@ -2569,19 +2620,65 @@ impl RustudioApp {
             if ed.game.account.busy() || ed.game.assets.busy() {
                 ctx.request_repaint();
             }
-            self.watchdog.complete();
+            #[cfg(target_os = "android")]
+        ctx.output_mut(|o| {
+            for cmd in &o.commands {
+                match cmd {
+                    egui::OutputCommand::CopyText(t) => crate::android_bridge::clipboard_set(t),
+                    egui::OutputCommand::OpenUrl(u) => crate::android_bridge::open_url(&u.url),
+                    _ => {}
+                }
+            }
+        });
+        self.watchdog.complete();
             return;
         }
         self.watchdog.stage("scene synchronization", "dock UI and GPU viewport preparation");
         ed.shortcuts(&ctx);
 
+        let use_mobile_ui = rustudio_core::rustudio_settings::mobile_ui();
+        if use_mobile_ui {
+            ed.mobile_editor_ui(ui, &ctx);
+            self.ed.native_plugins_tick();
+            if let Some(s) = self.layout.as_mut() {
+                s.tick(&ctx, &self.dock, &self.panels, &self.ed);
+            }
+            let ed = &mut self.ed;
+            ed.insert_popup_ui(&ctx);
+            ed.about_ui(&ctx);
+            ed.plugins_ui(&ctx);
+            ed.mobile_plugin_widgets_ui(&ctx);
+            ed.studio_settings_ui(&ctx);
+            ed.user_screenshot_tick(&ctx);
+            rustudio_engine::runtime::domains::assets_cloud::capture::frame_tick(&ctx, ed.game.viewport_rect);
+            ed.confirm_ui(&ctx);
+            ed.account_window(&ctx);
+            if ed.native_tool_loaded(crate::plugin_host::builtin_suite::RIG_BUILDER_ID) {
+                ed.character_builder_window(&ctx);
+            }
+            ed.cloud_windows(&ctx);
+            ed.mcp_windows(&ctx);
+            ed.file_sync_popover_ui(&ctx);
+            if (ctx.zoom_factor() - ed.ui.zoom).abs() > 1e-3 {
+                ctx.set_zoom_factor(ed.ui.zoom);
+            }
+            self.watchdog.stage("mobile UI", "harness and screenshot readback");
+            self.finish_frame(&ctx, frame_start, dt);
+            return;
+        }
+
         {
             let _p = rustudio_core::bench::scope("editor_chrome");
+            let safe = crate::android_bridge::safe_insets_dp(ctx.pixels_per_point());
+            let top_pad = (safe[1].round() as i8).clamp(0, 48);
+            let side_l = (safe[0].round() as i8).clamp(0, 48);
+            let side_r = (safe[2].round() as i8).clamp(0, 48);
+            let bot_pad = (safe[3].round() as i8).clamp(0, 48);
             egui::Panel::top("menu")
                 .frame(
                     egui::Frame::new()
                         .fill(theme::MENU_BAR)
-                        .inner_margin(egui::Margin::symmetric(6, 2)),
+                        .inner_margin(egui::Margin { left: 6 + side_l, right: 6 + side_r, top: 2 + top_pad, bottom: 2 }),
                 )
                 .show(ui, |ui| {
                     let _p = rustudio_core::bench::scope("menu_bar");
@@ -2591,7 +2688,7 @@ impl RustudioApp {
                 .frame(
                     egui::Frame::new()
                         .fill(theme::PANEL)
-                        .inner_margin(egui::Margin::symmetric(8, 4)),
+                        .inner_margin(egui::Margin { left: 8 + side_l, right: 8 + side_r, top: 4, bottom: 4 }),
                 )
                 .show(ui, |ui| {
                     let _p = rustudio_core::bench::scope("test_toolbar");
@@ -2601,7 +2698,7 @@ impl RustudioApp {
                 .frame(
                     egui::Frame::new()
                         .fill(theme::PANEL)
-                        .inner_margin(egui::Margin::symmetric(6, 4)),
+                        .inner_margin(egui::Margin { left: 6 + side_l, right: 6 + side_r, top: 4, bottom: 4 }),
                 )
                 .show(ui, |ui| {
                     let _p = rustudio_core::bench::scope("ribbon");
@@ -2611,7 +2708,7 @@ impl RustudioApp {
                 .frame(
                     egui::Frame::new()
                         .fill(theme::PANEL_DARK)
-                        .inner_margin(egui::Margin::symmetric(8, 3)),
+                        .inner_margin(egui::Margin { left: 8 + side_l, right: 8 + side_r, top: 3, bottom: 3 + bot_pad }),
                 )
                 .show(ui, |ui| ed.status_bar(ui));
             ed.native_plugins_bottom_bars(ui);
@@ -2783,6 +2880,7 @@ impl RustudioApp {
             s.tick(&ctx, &self.dock, &self.panels, &self.ed);
         }
         let ed = &mut self.ed;
+        ed.draw_edit_fly_pad(&ctx);
         ed.insert_popup_ui(&ctx);
         ed.about_ui(&ctx);
         ed.plugins_ui(&ctx);
@@ -2847,6 +2945,16 @@ impl RustudioApp {
         {
             ctx.request_repaint();
         }
+        #[cfg(target_os = "android")]
+        ctx.output_mut(|o| {
+            for cmd in &o.commands {
+                match cmd {
+                    egui::OutputCommand::CopyText(t) => crate::android_bridge::clipboard_set(t),
+                    egui::OutputCommand::OpenUrl(u) => crate::android_bridge::open_url(&u.url),
+                    _ => {}
+                }
+            }
+        });
         self.watchdog.complete();
     }
 

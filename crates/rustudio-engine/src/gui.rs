@@ -436,6 +436,8 @@ pub struct Gui {
     /// Mouse-as-touch: the finger the pointer is (its touch id). The GUI
     /// then gets Touch InputObjects, no hover, and no right button or wheel.
     pub touch_id: Option<u32>,
+    /// Per-finger pressed GUI target `(ref, is_button)` for real multi-touch input (`Gui::input_touches`).
+    pub(crate) touch_pressed: HashMap<u32, (Ref, bool)>,
     /// The inset input positions are measured below (InputObject.Position,
     /// MouseEnter's x, y): None, the game's top bar (GUI_TOP_INSET); a
     /// plugin widget's or the edit viewport's CoreGui: 0.

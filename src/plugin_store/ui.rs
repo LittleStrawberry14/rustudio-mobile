@@ -160,11 +160,27 @@ pub fn show_with_suite(
     let ids: Vec<u64> = list.iter().filter_map(|p| p.asset_id).collect();
     m.want_icons(client.clone(), &ids);
     // Studio's window is titled "Plugin Management" (602x554, floating).
+    // On mobile/touch, size comfortably, center via `default_pos` so it stays
+    // freely draggable by the title bar, and clamp to the viewport.
+    let touch = cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_ui();
+    let screen = ctx.content_rect();
+    let max_w = (screen.width() - 20.0).max(280.0);
+    let max_h = (screen.height() - 48.0).max(240.0);
+    let def_w = (if touch { 660.0 } else { 602.0_f32 }).min(max_w);
+    let def_h = (if touch { 500.0 } else { 554.0_f32 }).min(max_h);
+    let min_w = (if touch { 320.0 } else { 480.0_f32 }).min(max_w);
+    let def_pos = egui::pos2(
+        (screen.center().x - def_w * 0.5).max(screen.min.x + 10.0),
+        (screen.center().y - def_h * 0.5).max(screen.min.y + 24.0),
+    );
     egui::Window::new("Plugin Management")
         .id(egui::Id::new("manage_plugins"))
         .open(&mut open)
-        .default_size([602.0, 554.0])
-        .min_width(480.0)
+        .default_size([def_w, def_h])
+        .default_pos(def_pos)
+        .min_width(min_w)
+        .max_size([max_w, max_h])
+        .constrain_to(screen)
         .collapsible(false)
         .show(ctx, |ui| {
             if m.ui.find {
@@ -303,13 +319,19 @@ pub fn show_with_suite(
 }
 
 fn tab_button(ui: &mut egui::Ui, active: &mut ManageTab, target: ManageTab, label: String) {
+    let touch = cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_ui();
     let selected = *active == target;
     let fill = if selected { Color32::from_rgb(56, 60, 72) } else { Color32::TRANSPARENT };
     let text_color = if selected { Color32::WHITE } else { theme::TEXT_DIM };
-    let btn = egui::Button::new(RichText::new(label).size(14.0).strong().color(text_color))
-        .fill(fill)
-        .corner_radius(4.0)
-        .min_size(Vec2::new(0.0, 26.0));
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .size(if touch { 14.5 } else { 14.0 })
+            .strong()
+            .color(text_color),
+    )
+    .fill(fill)
+    .corner_radius(if touch { 6.0 } else { 4.0 })
+    .min_size(Vec2::new(0.0, if touch { 34.0 } else { 26.0 }));
     if ui.add(btn).clicked() {
         *active = target;
     }
@@ -372,58 +394,103 @@ fn suite_section(
 }
 
 fn suite_row(ui: &mut egui::Ui, item: &SuiteItem, alt: bool, actions: &mut Vec<SuiteAction>) {
+    let touch = cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_ui();
     let frame = egui::Frame::NONE
-        .fill(if alt { Color32::from_rgba_unmultiplied(255, 255, 255, 6) } else { Color32::TRANSPARENT })
-        .corner_radius(3.0)
-        .inner_margin(egui::Margin::symmetric(8, 4));
+        .fill(if alt { Color32::from_rgba_unmultiplied(255, 255, 255, 7) } else { Color32::TRANSPARENT })
+        .corner_radius(if touch { 6.0 } else { 3.0 })
+        .inner_margin(if touch {
+            egui::Margin::symmetric(10, 8)
+        } else {
+            egui::Margin::symmetric(8, 4)
+        });
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let right_w = if item.kind == SuiteItemKind::BundledLuau { 104.0 } else { 44.0 };
-            let text_w = (ui.available_width() - right_w).max(160.0);
-            ui.allocate_ui_with_layout(Vec2::new(text_w, 18.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_max_width(text_w);
-                let name_color = if item.enabled && !item.overridden_by_roblox {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_DIM
-                };
-                let name_resp = ui.label(RichText::new(&item.name).size(13.0).strong().color(name_color));
-                if !item.description.is_empty() {
-                    name_resp.on_hover_text(&item.description);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&item.description).small().color(theme::TEXT_DIM),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(&item.description);
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let interactive = !item.overridden_by_roblox;
-                let resp = switch_compact(ui, item.enabled && interactive, interactive);
-                if interactive && resp.clicked() {
-                    let next = !item.enabled;
-                    match item.kind {
-                        SuiteItemKind::NativeRust => actions.push(SuiteAction::ToggleNative(item.id.clone(), next)),
-                        SuiteItemKind::BundledLuau => {
-                            if let Some(p) = &item.path {
-                                actions.push(SuiteAction::ToggleBundled(p.clone(), next));
+        let name_color = if item.enabled && !item.overridden_by_roblox {
+            theme::TEXT
+        } else {
+            theme::TEXT_DIM
+        };
+        if touch {
+            ui.horizontal(|ui| {
+                let right_w = if item.kind == SuiteItemKind::BundledLuau { 124.0 } else { 58.0 };
+                let text_w = (ui.available_width() - right_w).max(140.0);
+                ui.vertical(|ui| {
+                    ui.set_width(text_w);
+                    ui.label(RichText::new(&item.name).size(14.5).strong().color(name_color));
+                    if !item.description.is_empty() {
+                        ui.label(RichText::new(&item.description).size(12.0).color(theme::TEXT_DIM));
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let interactive = !item.overridden_by_roblox;
+                    let resp = switch_sized(ui, item.enabled && interactive, interactive, Vec2::new(46.0, 26.0));
+                    if interactive && resp.clicked() {
+                        let next = !item.enabled;
+                        match item.kind {
+                            SuiteItemKind::NativeRust => actions.push(SuiteAction::ToggleNative(item.id.clone(), next)),
+                            SuiteItemKind::BundledLuau => {
+                                if let Some(p) = &item.path {
+                                    actions.push(SuiteAction::ToggleBundled(p.clone(), next));
+                                }
                             }
                         }
                     }
-                }
-                if item.kind == SuiteItemKind::BundledLuau && item.enabled {
-                    if let Some(p) = &item.path {
-                        ui.add_space(4.0);
-                        if ui.add(egui::Button::new(RichText::new("Reload").small()).min_size(Vec2::new(0.0, 18.0))).clicked() {
-                            actions.push(SuiteAction::ReloadBundled(p.clone()));
+                    if item.kind == SuiteItemKind::BundledLuau && item.enabled {
+                        if let Some(p) = &item.path {
+                            ui.add_space(6.0);
+                            if ui
+                                .add(egui::Button::new(RichText::new("Reload").size(12.5)).min_size(Vec2::new(0.0, 28.0)))
+                                .clicked()
+                            {
+                                actions.push(SuiteAction::ReloadBundled(p.clone()));
+                            }
                         }
                     }
-                }
+                });
             });
-        });
+        } else {
+            ui.horizontal(|ui| {
+                let right_w = if item.kind == SuiteItemKind::BundledLuau { 104.0 } else { 44.0 };
+                let text_w = (ui.available_width() - right_w).max(160.0);
+                ui.allocate_ui_with_layout(Vec2::new(text_w, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_max_width(text_w);
+                    let name_resp = ui.label(RichText::new(&item.name).size(13.0).strong().color(name_color));
+                    if !item.description.is_empty() {
+                        name_resp.on_hover_text(&item.description);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&item.description).small().color(theme::TEXT_DIM),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&item.description);
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let interactive = !item.overridden_by_roblox;
+                    let resp = switch_compact(ui, item.enabled && interactive, interactive);
+                    if interactive && resp.clicked() {
+                        let next = !item.enabled;
+                        match item.kind {
+                            SuiteItemKind::NativeRust => actions.push(SuiteAction::ToggleNative(item.id.clone(), next)),
+                            SuiteItemKind::BundledLuau => {
+                                if let Some(p) = &item.path {
+                                    actions.push(SuiteAction::ToggleBundled(p.clone(), next));
+                                }
+                            }
+                        }
+                    }
+                    if item.kind == SuiteItemKind::BundledLuau && item.enabled {
+                        if let Some(p) = &item.path {
+                            ui.add_space(4.0);
+                            if ui.add(egui::Button::new(RichText::new("Reload").small()).min_size(Vec2::new(0.0, 18.0))).clicked() {
+                                actions.push(SuiteAction::ReloadBundled(p.clone()));
+                            }
+                        }
+                    }
+                });
+            });
+        }
         if item.overridden_by_roblox {
             ui.label(
                 RichText::new("Using Roblox's built-in plugin (change in Studio Settings > rustudio)")
@@ -438,13 +505,15 @@ fn suite_row(ui: &mut egui::Ui, item: &SuiteItem, alt: bool, actions: &mut Vec<S
 }
 
 fn header_actions(ui: &mut egui::Ui, m: &mut PluginManager, client: Option<SharedClient>, list: &[PluginSource]) {
+    let touch = cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_ui();
+    let bh = if touch { 34.0 } else { 26.0 };
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // "+": find plugins (Studio opens the Toolbox's Plugins; rustudio
         // searches the Creator Store here).
         let plus = ui.add(
-            egui::Button::new(RichText::new("+").strong().color(Color32::WHITE).size(16.0))
+            egui::Button::new(RichText::new("+").strong().color(Color32::WHITE).size(if touch { 18.0 } else { 16.0 }))
                 .fill(BLUE)
-                .min_size(Vec2::new(26.0, 26.0)),
+                .min_size(Vec2::new(bh, bh)),
         );
         if plus.on_hover_text("Find Plugins").clicked() {
             m.ui.find = true;
@@ -453,13 +522,21 @@ fn header_actions(ui: &mut egui::Ui, m: &mut PluginManager, client: Option<Share
         if ui
             .add_enabled(
                 n > 0 && client.is_some(),
-                egui::Button::new("Update all").min_size(Vec2::new(88.0, 26.0)),
+                egui::Button::new(RichText::new("Update all").size(if touch { 13.0 } else { 12.0 }))
+                    .min_size(Vec2::new(88.0, bh)),
             )
             .clicked()
         {
             m.update_all(client.clone());
         }
-        if ui.small_button("Import from Studio…").clicked() {
+        if touch {
+            if ui
+                .add(egui::Button::new(RichText::new("Import…").size(13.0)).min_size(Vec2::new(0.0, bh)))
+                .clicked()
+            {
+                m.ui.import_open = true;
+            }
+        } else if ui.small_button("Import from Studio…").clicked() {
             m.ui.import_open = true;
         }
     });
@@ -760,19 +837,31 @@ fn details_window(ctx: &egui::Context, m: &mut PluginManager) {
 fn remove_confirm(ctx: &egui::Context, m: &mut PluginManager) {
     let Some(a) = m.ui.confirm_remove else { return };
     let name = m.store.get(&super::cloud_id(a)).map(|p| p.name).unwrap_or_else(|| a.to_string());
-    egui::Window::new("Uninstall Plugin").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        ui.label(format!("Uninstall {name}?"));
-        ui.label(RichText::new("Your Roblox account keeps it; install it again from Find Plugins.").small().color(theme::TEXT_DIM));
-        ui.horizontal(|ui| {
-            if ui.button("Uninstall").clicked() {
-                m.remove(a);
-                m.ui.confirm_remove = None;
-            }
-            if ui.button("Cancel").clicked() {
-                m.ui.confirm_remove = None;
-            }
+    let screen = ctx.content_rect();
+    let mut open = true;
+    let def_pos = egui::pos2((screen.center().x - 160.0).max(screen.min.x + 12.0), (screen.center().y - 70.0).max(screen.min.y + 24.0));
+    egui::Window::new("Uninstall Plugin")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_pos(def_pos)
+        .constrain_to(screen)
+        .show(ctx, |ui| {
+            ui.label(format!("Uninstall {name}?"));
+            ui.label(RichText::new("Your Roblox account keeps it; install it again from Find Plugins.").small().color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                if ui.button("Uninstall").clicked() {
+                    m.remove(a);
+                    m.ui.confirm_remove = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    m.ui.confirm_remove = None;
+                }
+            });
         });
-    });
+    if !open {
+        m.ui.confirm_remove = None;
+    }
 }
 
 fn import_window(ctx: &egui::Context, m: &mut PluginManager) {
@@ -824,29 +913,52 @@ fn prompts(ctx: &egui::Context) {
         Ask::Http(d) => format!("\"{}\" is requesting permission to make HTTP requests to {d}.", p.plugin_name),
         Ask::ScriptInjection => format!("\"{}\" is requesting permission to inject scripts (create or change scripts).", p.plugin_name),
     };
-    egui::Window::new("Plugin Permission").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        ui.label(text);
-        ui.label(RichText::new("You can change this later in Plugins > Manage Plugins.").small().color(theme::TEXT_DIM));
-        ui.horizontal(|ui| {
-            if ui.button("Allow").clicked() {
-                if let Ok(mut g) = permissions::global().lock() {
-                    g.answer(&p, true);
+    let screen = ctx.content_rect();
+    let mut open = true;
+    let def_pos = egui::pos2((screen.center().x - 180.0).max(screen.min.x + 12.0), (screen.center().y - 80.0).max(screen.min.y + 24.0));
+    egui::Window::new("Plugin Permission")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_pos(def_pos)
+        .constrain_to(screen)
+        .show(ctx, |ui| {
+            ui.label(text);
+            ui.label(RichText::new("You can change this later in Plugins > Manage Plugins.").small().color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                if ui.button("Allow").clicked() {
+                    if let Ok(mut g) = permissions::global().lock() {
+                        g.answer(&p, true);
+                    }
                 }
-            }
-            if ui.button("Deny").clicked() {
-                if let Ok(mut g) = permissions::global().lock() {
-                    g.answer(&p, false);
+                if ui.button("Deny").clicked() {
+                    if let Ok(mut g) = permissions::global().lock() {
+                        g.answer(&p, false);
+                    }
                 }
-            }
+            });
         });
-    });
+    if !open {
+        if let Ok(mut g) = permissions::global().lock() {
+            g.answer(&p, false);
+        }
+    }
 }
 
 fn publish_dialog(ctx: &egui::Context, m: &mut PluginManager, client: Option<SharedClient>) {
     let Some(d) = m.ui.publish.as_mut() else { return };
     let mut close = false;
+    let mut open = true;
     let mut send = None;
-    egui::Window::new("Publish as Plugin").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+    let screen = ctx.content_rect();
+    let def_pos = egui::pos2((screen.center().x - 190.0).max(screen.min.x + 12.0), (screen.center().y - 120.0).max(screen.min.y + 24.0));
+    egui::Window::new("Publish as Plugin")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_pos(def_pos)
+        .constrain_to(screen)
+        .show(ctx, |ui| {
         egui::Grid::new("publish-plugin").num_columns(2).show(ui, |ui| {
             ui.label("Name");
             ui.text_edit_singleline(&mut d.name);
@@ -887,7 +999,7 @@ fn publish_dialog(ctx: &egui::Context, m: &mut PluginManager, client: Option<Sha
         let d = m.ui.publish.take().unwrap();
         let req = rustudio_account::plugins::PublishRequest { overwrite, name: d.name.trim().to_string(), description: d.description, group_id: None };
         m.publish(client, req, d.rbxm);
-    } else if close {
+    } else if close || !open {
         m.ui.publish = None;
     }
 }

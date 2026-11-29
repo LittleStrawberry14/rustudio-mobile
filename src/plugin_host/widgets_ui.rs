@@ -684,6 +684,33 @@ impl Editor {
         }
     }
 
+    /// All currently wanted plugin dock/floating widget slots for the front
+    /// DataModel (used by Mobile UI to present `DockWidgetPluginGui` panels as
+    /// touch-friendly floating windows).
+    pub fn active_plugin_widget_slots(&self) -> Vec<(u32, String, [f32; 2])> {
+        let r = reg();
+        let mut out = Vec::new();
+        for (i, s) in self.plugin_ui.slots.iter().enumerate() {
+            if !s.want {
+                continue;
+            }
+            let (title, float) = r
+                .slots
+                .get(i)
+                .map(|rs| {
+                    let t = if rs.title.trim().is_empty() {
+                        "Plugin Widget".to_string()
+                    } else {
+                        rs.title.clone()
+                    };
+                    (t, rs.float)
+                })
+                .unwrap_or_else(|| ("Plugin Widget".to_string(), [320.0, 260.0]));
+            out.push((i as u32, title, float));
+        }
+        out
+    }
+
     /// The user clicked the panel's ×.
     pub fn plugin_widget_close(&mut self, n: u32) {
         if let Some(s) = self.plugin_ui.slots.get_mut(n as usize) {

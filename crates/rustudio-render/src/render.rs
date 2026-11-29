@@ -268,6 +268,150 @@ pub struct LineVertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct LineQuadVertex {
+    clip: [f32; 4],
+    color: [f32; 4],
+    world: [f32; 3],
+    edge: f32,
+}
+
+/// Clips `LineList` segments in homogeneous clip space and expands each visible
+/// segment into a screen-space anti-aliased quad (`TriangleList`).
+///
+/// Using clipped triangles avoids `PrimitiveTopology::LineList` fixed-point
+/// setup overflows (e.g. Mesa `llvmpipe` blocky tile corruption when long grid
+/// lines cross `w = 0` or extend far off-screen) and keeps lines continuous and
+/// anti-aliased even at 1x MSAA on mobile GPUs.
+fn build_line_quads(
+    lines: &[LineVertex],
+    view_proj: Mat4,
+    rt_size: [u32; 2],
+    out: &mut Vec<LineQuadVertex>,
+) {
+    out.clear();
+    if lines.len() < 2 || rt_size[0] == 0 || rt_size[1] == 0 {
+        return;
+    }
+    const GUARD: f32 = 1.05;
+    const W_MIN: f32 = 1e-4;
+    const HALF_WIDTH_PX: f32 = 1.15;
+
+    let half_w = rt_size[0] as f32 * 0.5;
+    let half_h = rt_size[1] as f32 * 0.5;
+    let inv_half_w = 1.0 / half_w;
+    let inv_half_h = 1.0 / half_h;
+
+    out.reserve((lines.len() / 2) * 6);
+
+    for seg in lines.chunks_exact(2) {
+        let v0 = seg[0];
+        let v1 = seg[1];
+        let p0 = Vec3::from_array(v0.pos);
+        let p1 = Vec3::from_array(v1.pos);
+        let c0 = view_proj * p0.extend(1.0);
+        let c1 = view_proj * p1.extend(1.0);
+        if !c0.is_finite() || !c1.is_finite() {
+            continue;
+        }
+
+        let always_on_top = v0.color[3] >= 3.5 && v1.color[3] >= 3.5;
+
+        // Homogeneous Liang-Barsky clip (reverse-Z: near is z = w, far is z = 0).
+        let mut t0 = 0.0_f32;
+        let mut t1 = 1.0_f32;
+        let planes: [(f32, f32); 7] = [
+            (c0.w - W_MIN, c1.w - W_MIN),
+            (c0.w - c0.z, c1.w - c1.z),
+            if always_on_top { (1.0, 1.0) } else { (c0.z, c1.z) },
+            (GUARD * c0.w + c0.x, GUARD * c1.w + c1.x),
+            (GUARD * c0.w - c0.x, GUARD * c1.w - c1.x),
+            (GUARD * c0.w + c0.y, GUARD * c1.w + c1.y),
+            (GUARD * c0.w - c0.y, GUARD * c1.w - c1.y),
+        ];
+        let mut visible = true;
+        for (d0, d1) in planes {
+            if d0 < 0.0 && d1 < 0.0 {
+                visible = false;
+                break;
+            }
+            if d0 < 0.0 {
+                let denom = d0 - d1;
+                if denom.abs() > 1e-12 {
+                    t0 = t0.max(d0 / denom);
+                }
+            } else if d1 < 0.0 {
+                let denom = d0 - d1;
+                if denom.abs() > 1e-12 {
+                    t1 = t1.min(d0 / denom);
+                }
+            }
+            if t0 > t1 {
+                visible = false;
+                break;
+            }
+        }
+        if !visible {
+            continue;
+        }
+
+        let mut ca = c0.lerp(c1, t0);
+        let mut cb = c0.lerp(c1, t1);
+        if ca.w < W_MIN * 0.5 || cb.w < W_MIN * 0.5 {
+            continue;
+        }
+        if always_on_top {
+            // Keep strictly inside reverse-Z [0, 1] so hardware depth clipping
+            // never rejects the quad on rounding above 1.0.
+            ca.z = ca.w * (1.0 - 1e-6);
+            cb.z = cb.w * (1.0 - 1e-6);
+        }
+
+        let ndc_a = glam::Vec2::new(ca.x / ca.w, ca.y / ca.w);
+        let ndc_b = glam::Vec2::new(cb.x / cb.w, cb.y / cb.w);
+        let delta_px = glam::Vec2::new((ndc_b.x - ndc_a.x) * half_w, (ndc_b.y - ndc_a.y) * half_h);
+        let len_px = delta_px.length();
+        if !len_px.is_finite() || len_px < 1e-4 {
+            continue;
+        }
+        let dir = delta_px / len_px;
+        let perp_px = glam::Vec2::new(-dir.y, dir.x) * HALF_WIDTH_PX;
+        let off_ndc = glam::Vec2::new(perp_px.x * inv_half_w, perp_px.y * inv_half_h);
+
+        let wa = p0.lerp(p1, t0).to_array();
+        let wb = p0.lerp(p1, t1).to_array();
+        let cola = glam::Vec4::from_array(v0.color).lerp(glam::Vec4::from_array(v1.color), t0).to_array();
+        let colb = glam::Vec4::from_array(v0.color).lerp(glam::Vec4::from_array(v1.color), t1).to_array();
+
+        let a_neg = LineQuadVertex {
+            clip: [ca.x - off_ndc.x * ca.w, ca.y - off_ndc.y * ca.w, ca.z, ca.w],
+            color: cola,
+            world: wa,
+            edge: -HALF_WIDTH_PX,
+        };
+        let a_pos = LineQuadVertex {
+            clip: [ca.x + off_ndc.x * ca.w, ca.y + off_ndc.y * ca.w, ca.z, ca.w],
+            color: cola,
+            world: wa,
+            edge: HALF_WIDTH_PX,
+        };
+        let b_neg = LineQuadVertex {
+            clip: [cb.x - off_ndc.x * cb.w, cb.y - off_ndc.y * cb.w, cb.z, cb.w],
+            color: colb,
+            world: wb,
+            edge: -HALF_WIDTH_PX,
+        };
+        let b_pos = LineQuadVertex {
+            clip: [cb.x + off_ndc.x * cb.w, cb.y + off_ndc.y * cb.w, cb.z, cb.w],
+            color: colb,
+            world: wb,
+            edge: HALF_WIDTH_PX,
+        };
+        out.extend_from_slice(&[a_neg, b_neg, b_pos, a_neg, b_pos, a_pos]);
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct InstanceRaw {
     r0: [f32; 4],
     r1: [f32; 4],
@@ -2281,9 +2425,9 @@ impl ViewportPipelines {
             attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 9 => Float32x4, 10 => Float32x4, 13 => Float32x4],
         };
         let line_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<LineVertex>() as u64,
+            array_stride: std::mem::size_of::<LineQuadVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x3, 3 => Float32],
         };
 
         let ms = wgpu::MultisampleState {
@@ -2659,7 +2803,7 @@ impl ViewportPipelines {
             "vs_line",
             "fs_line",
             &[Some(line_layout)],
-            T::LineList,
+            T::TriangleList,
             None,
             false,
             C::GreaterEqual,
@@ -3023,6 +3167,7 @@ pub struct Renderer {
     pub stats: RenderStats,
     line_buf: wgpu::Buffer,
     line_cap: usize,
+    line_quads: Vec<LineQuadVertex>,
     target: Option<Target>,
     pub texture_id: Option<egui::TextureId>,
 }
@@ -3841,9 +3986,10 @@ impl Renderer {
             line_buf: Self::make_buf(
                 device,
                 "lines",
-                line_cap * std::mem::size_of::<LineVertex>(),
+                line_cap * std::mem::size_of::<LineQuadVertex>(),
             ),
             line_cap,
+            line_quads: Vec::new(),
             target: None,
             texture_id: None,
         };
@@ -5775,16 +5921,23 @@ impl Renderer {
             .map(|r| (r.3 - r.2) as usize)
             .sum::<usize>()
             + raw.len();
-        if frame.lines.len() > self.line_cap {
-            self.line_cap = frame.lines.len().next_power_of_two();
+        build_line_quads(
+            frame.lines,
+            Mat4::from_cols_array_2d(&frame.globals.view_proj),
+            size,
+            &mut self.line_quads,
+        );
+        let line_quad_count = self.line_quads.len();
+        if line_quad_count > self.line_cap {
+            self.line_cap = line_quad_count.next_power_of_two();
             self.line_buf = Self::make_buf(
                 device,
                 "lines",
-                self.line_cap * std::mem::size_of::<LineVertex>(),
+                self.line_cap * std::mem::size_of::<LineQuadVertex>(),
             );
         }
-        if !frame.lines.is_empty() {
-            queue.write_buffer(&self.line_buf, 0, bytemuck::cast_slice(frame.lines));
+        if line_quad_count > 0 {
+            queue.write_buffer(&self.line_buf, 0, bytemuck::cast_slice(&self.line_quads));
         }
 
         drop(r_scope);
@@ -6539,12 +6692,12 @@ impl Renderer {
             pass
         };
         let lines = |pass: &mut wgpu::RenderPass| {
-            if !frame.lines.is_empty() {
+            if line_quad_count > 0 {
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_bind_group(1, &self.textures[0], &[]);
                 pass.set_pipeline(&viewport.lines);
                 pass.set_vertex_buffer(0, self.line_buf.slice(..));
-                pass.draw(0..frame.lines.len() as u32, 0..1);
+                pass.draw(0..line_quad_count as u32, 0..1);
                 unbind();
             }
         };
@@ -9012,6 +9165,63 @@ mod sort_tests {
             let mut b = v.clone();
             sort_stable_by(&mut b, |x, y| y.0.total_cmp(&x.0));
             assert_eq!(a, b);
+        }
+    }
+}
+
+#[cfg(test)]
+mod line_quad_tests {
+    use super::*;
+
+    fn test_vp() -> Mat4 {
+        let cam = crate::camera::Camera::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        cam.view_proj_reverse_z(rect)
+    }
+
+    #[test]
+    fn grid_lines_clip_cleanly_with_bounded_ndc() {
+        let vp = test_vp();
+        let mut lines = Vec::new();
+        crate::scene::grid_lines(&mut lines, 4.0);
+        let mut quads = Vec::new();
+        build_line_quads(&lines, vp, [2400, 1080], &mut quads);
+        assert!(!quads.is_empty());
+        assert_eq!(quads.len() % 6, 0);
+        for v in &quads {
+            assert!(v.clip.iter().all(|c| c.is_finite()));
+            assert!(v.clip[3] > 0.0, "clipped vertex must have positive w");
+            let ndc_x = v.clip[0] / v.clip[3];
+            let ndc_y = v.clip[1] / v.clip[3];
+            let ndc_z = v.clip[2] / v.clip[3];
+            assert!(ndc_x.abs() <= 1.2, "ndc_x out of guard band: {ndc_x}");
+            assert!(ndc_y.abs() <= 1.2, "ndc_y out of guard band: {ndc_y}");
+            assert!((-1e-4..=1.0001).contains(&ndc_z), "ndc_z out of [0,1]: {ndc_z}");
+        }
+    }
+
+    #[test]
+    fn behind_camera_line_is_culled_and_always_on_top_pins_depth() {
+        let vp = test_vp();
+        let mut quads = Vec::new();
+        // Segment completely behind camera (default camera sits at (14, 22, 34) looking toward origin).
+        let behind = [
+            LineVertex { pos: [14.0, 22.0, 80.0], color: [1.0, 1.0, 1.0, 0.32] },
+            LineVertex { pos: [20.0, 22.0, 90.0], color: [1.0, 1.0, 1.0, 0.32] },
+        ];
+        build_line_quads(&behind, vp, [1280, 720], &mut quads);
+        assert!(quads.is_empty());
+
+        // Always-on-top segment (alpha >= 4) should pin ndc.z just below 1.0.
+        let top = [
+            LineVertex { pos: [-2.0, 0.0, 0.0], color: [1.0, 0.0, 0.0, 5.0] },
+            LineVertex { pos: [2.0, 0.0, 0.0], color: [1.0, 0.0, 0.0, 5.0] },
+        ];
+        build_line_quads(&top, vp, [1280, 720], &mut quads);
+        assert_eq!(quads.len(), 6);
+        for v in &quads {
+            let ndc_z = v.clip[2] / v.clip[3];
+            assert!(ndc_z > 0.9999 && ndc_z < 1.0, "expected pinned near depth, got {ndc_z}");
         }
     }
 }

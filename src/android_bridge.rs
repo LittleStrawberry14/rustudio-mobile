@@ -1,0 +1,270 @@
+//! Platform-neutral bridge to Android's Activity (soft keyboard IME, safe
+//! area insets, Back button, clipboard, orientation lock, SAF picker, and
+//! `onTrimMemory`). On desktop targets every call is a zero-cost no-op.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Debug)]
+pub enum ImeEvent {
+    Text(String),
+    Key(egui::Key),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HapticKind {
+    /// Subtle tick for grid-snap detents, tab switches, and tap selection.
+    Tick = 0,
+    /// Crisp click for gizmo grabs, double-tap focus, and actions.
+    Click = 1,
+    /// Firm click for long-press menus, delete, and entering HUD editor.
+    Heavy = 2,
+    /// Double pulse for Play/Stop and successful layout import/export.
+    Double = 3,
+}
+
+pub struct HostCallbacks {
+    pub set_keyboard: fn(bool),
+    pub set_orientation: fn(u8),
+    pub clipboard_get: fn() -> Option<String>,
+    pub clipboard_set: fn(&str),
+    pub open_saf_picker: fn(),
+    pub open_url: fn(&str),
+    pub haptic: fn(u8),
+    pub share_text: fn(&str, &str),
+}
+
+static CALLBACKS: OnceLock<HostCallbacks> = OnceLock::new();
+static IME_QUEUE: Mutex<Vec<ImeEvent>> = Mutex::new(Vec::new());
+static IME_HEIGHT_PX: AtomicI32 = AtomicI32::new(0);
+static SAFE_INSETS_PX: Mutex<[i32; 4]> = Mutex::new([0, 0, 0, 0]);
+static BACK_PRESSED: AtomicBool = AtomicBool::new(false);
+static TRIM_MEMORY_LEVEL: AtomicI32 = AtomicI32::new(0);
+static SAF_RESULT: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+static KEYBOARD_SHOWN: AtomicBool = AtomicBool::new(false);
+static ORIENTATION_MODE: AtomicU8 = AtomicU8::new(0); // 0=Auto, 1=Landscape, 2=Portrait
+static HAPTICS_ENABLED: AtomicBool = AtomicBool::new(true);
+static APP_PAUSED: AtomicBool = AtomicBool::new(false);
+
+pub fn register_host_callbacks(cb: HostCallbacks) {
+    let _ = CALLBACKS.set(cb);
+}
+
+/// Applies any persisted orientation preference after `rustudio_settings::init`.
+pub fn restore_saved_orientation() {
+    let saved = rustudio_core::rustudio_settings::android_orientation();
+    ORIENTATION_MODE.store(saved, Ordering::Relaxed);
+    if saved != 0 {
+        if let Some(c) = CALLBACKS.get() {
+            (c.set_orientation)(saved);
+        }
+    }
+}
+
+pub fn push_ime_text(text: String) {
+    if text.is_empty() {
+        return;
+    }
+    if let Ok(mut q) = IME_QUEUE.lock() {
+        q.push(ImeEvent::Text(text));
+    }
+}
+
+pub fn push_ime_keycode(android_keycode: i32) {
+    let key = match android_keycode {
+        67 => egui::Key::Backspace,       // KEYCODE_DEL
+        66 | 160 => egui::Key::Enter,     // KEYCODE_ENTER / NUMPAD_ENTER
+        61 => egui::Key::Tab,             // KEYCODE_TAB
+        111 => egui::Key::Escape,         // KEYCODE_ESCAPE
+        21 => egui::Key::ArrowLeft,       // KEYCODE_DPAD_LEFT
+        22 => egui::Key::ArrowRight,      // KEYCODE_DPAD_RIGHT
+        19 => egui::Key::ArrowUp,         // KEYCODE_DPAD_UP
+        20 => egui::Key::ArrowDown,       // KEYCODE_DPAD_DOWN
+        _ => return,
+    };
+    if let Ok(mut q) = IME_QUEUE.lock() {
+        q.push(ImeEvent::Key(key));
+    }
+}
+
+/// Drains queued Android IME text/key events into egui's `RawInput`.
+pub fn inject_ime_events(raw: &mut egui::RawInput) {
+    let Ok(mut q) = IME_QUEUE.lock() else { return };
+    if q.is_empty() {
+        return;
+    }
+    for ev in q.drain(..) {
+        match ev {
+            ImeEvent::Text(t) => raw.events.push(egui::Event::Text(t)),
+            ImeEvent::Key(key) => {
+                raw.events.push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                raw.events.push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+    }
+}
+
+pub fn set_ime_height_px(px: i32) {
+    IME_HEIGHT_PX.store(px.max(0), Ordering::Relaxed);
+}
+
+pub fn ime_height_dp(ppp: f32) -> f32 {
+    (IME_HEIGHT_PX.load(Ordering::Relaxed) as f32) / ppp.max(0.5)
+}
+
+pub fn set_safe_insets_px(left: i32, top: i32, right: i32, bottom: i32) {
+    if let Ok(mut s) = SAFE_INSETS_PX.lock() {
+        *s = [left.max(0), top.max(0), right.max(0), bottom.max(0)];
+    }
+}
+
+/// Returns `[left, top, right, bottom]` safe-area insets in logical egui points.
+pub fn safe_insets_dp(ppp: f32) -> [f32; 4] {
+    let raw = SAFE_INSETS_PX.lock().map(|s| *s).unwrap_or([0; 4]);
+    let p = ppp.max(0.5);
+    [raw[0] as f32 / p, raw[1] as f32 / p, raw[2] as f32 / p, raw[3] as f32 / p]
+}
+
+pub fn notify_back_pressed() {
+    BACK_PRESSED.store(true, Ordering::Release);
+}
+
+pub fn take_back_pressed() -> bool {
+    BACK_PRESSED.swap(false, Ordering::AcqRel)
+}
+
+pub fn notify_trim_memory(level: i32) {
+    TRIM_MEMORY_LEVEL.store(level, Ordering::Release);
+}
+
+pub fn take_trim_memory() -> Option<i32> {
+    let v = TRIM_MEMORY_LEVEL.swap(0, Ordering::AcqRel);
+    (v > 0).then_some(v)
+}
+
+pub fn notify_saf_result(path: Option<PathBuf>) {
+    if let Ok(mut r) = SAF_RESULT.lock() {
+        *r = Some(path);
+    }
+}
+
+pub fn take_saf_result() -> Option<Option<PathBuf>> {
+    SAF_RESULT.lock().ok()?.take()
+}
+
+pub fn open_saf_picker() -> bool {
+    if let Some(cb) = CALLBACKS.get() {
+        (cb.open_saf_picker)();
+        true
+    } else {
+        false
+    }
+}
+
+pub fn sync_keyboard(wants_keyboard: bool) {
+    let prev = KEYBOARD_SHOWN.swap(wants_keyboard, Ordering::AcqRel);
+    if prev != wants_keyboard {
+        if let Some(cb) = CALLBACKS.get() {
+            (cb.set_keyboard)(wants_keyboard);
+        }
+    }
+}
+
+pub fn show_keyboard_now() {
+    KEYBOARD_SHOWN.store(true, Ordering::Release);
+    if let Some(cb) = CALLBACKS.get() {
+        (cb.set_keyboard)(true);
+    }
+}
+
+pub fn hide_keyboard_now() {
+    KEYBOARD_SHOWN.store(false, Ordering::Release);
+    if let Some(cb) = CALLBACKS.get() {
+        (cb.set_keyboard)(false);
+    }
+}
+
+pub fn set_orientation(mode: u8) {
+    let mode = mode.min(2);
+    ORIENTATION_MODE.store(mode, Ordering::Relaxed);
+    rustudio_core::rustudio_settings::set_android_orientation(mode);
+    if let Some(cb) = CALLBACKS.get() {
+        (cb.set_orientation)(mode);
+    }
+}
+
+pub fn orientation_mode() -> u8 {
+    ORIENTATION_MODE.load(Ordering::Relaxed)
+}
+
+pub fn orientation_label(mode: u8) -> &'static str {
+    match mode {
+        1 => "Landscape",
+        2 => "Portrait",
+        _ => "Auto",
+    }
+}
+
+pub fn clipboard_get() -> Option<String> {
+    CALLBACKS.get().and_then(|cb| (cb.clipboard_get)())
+}
+
+pub fn clipboard_set(text: &str) {
+    if let Some(cb) = CALLBACKS.get() {
+        (cb.clipboard_set)(text);
+    }
+}
+
+pub fn open_url(url: &str) {
+    if let Some(cb) = CALLBACKS.get() {
+        (cb.open_url)(url);
+    }
+}
+
+pub fn set_haptics_enabled(enabled: bool) {
+    HAPTICS_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn haptics_enabled() -> bool {
+    HAPTICS_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn haptic(kind: HapticKind) {
+    if !HAPTICS_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(cb) = CALLBACKS.get() {
+        (cb.haptic)(kind as u8);
+    }
+}
+
+pub fn share_text(title: &str, text: &str) -> bool {
+    if let Some(cb) = CALLBACKS.get() {
+        (cb.share_text)(title, text);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn set_app_paused(paused: bool) {
+    APP_PAUSED.store(paused, Ordering::Release);
+}
+
+pub fn is_app_paused() -> bool {
+    APP_PAUSED.load(Ordering::Acquire)
+}

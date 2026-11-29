@@ -242,6 +242,8 @@ impl Layout {
     /// Puts the saved settings on the editor.
     pub fn apply(&self, ed: &mut Editor) {
         if let Some(z) = self.zoom.and_then(finite) {
+            // Migrate Android's old 0.85 default zoom up to crisp native 1.0 scale.
+            let z = if cfg!(target_os = "android") && (z - 0.85).abs() < 1e-3 { 1.0 } else { z };
             ed.ui.zoom = z.clamp(0.5, 3.0);
         }
         if let Some(t) = &self.ribbon_tab {

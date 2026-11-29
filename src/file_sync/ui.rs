@@ -812,8 +812,8 @@ impl Editor {
             self.file_sync.pick = p;
         }
         if browse {
-            use crate::file_dialog::{Kind, Purpose};
-            let mut d = rfd::AsyncFileDialog::new().add_filter("Rojo / Argon project", &["json"]);
+            use crate::file_dialog::{FileDialog, Kind, Purpose};
+            let mut d = FileDialog::new().add_filter("Rojo / Argon project", &["json"]);
             if let Some(dir) = std::path::Path::new(&self.file_sync.pick).parent().filter(|d| d.is_dir()) {
                 d = d.set_directory(dir);
             }

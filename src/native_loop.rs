@@ -42,7 +42,14 @@ pub fn run(
         &CreationContext<'_>,
     ) -> Result<Box<RustudioApp>, Box<dyn std::error::Error + Send + Sync>>,
 ) -> eframe::Result {
+    #[cfg(target_os = "android")]
+    use winit::platform::android::EventLoopBuilderExtAndroid as _;
+
     let mut builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "android")]
+    let mut builder = builder.with_android_app(options.android_app.take().ok_or_else(|| {
+        eframe::Error::AppCreation(Box::from("`NativeOptions` is missing required `android_app`"))
+    })?);
     if let Some(hook) = options.event_loop_builder.take() {
         hook(&mut builder);
     }

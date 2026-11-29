@@ -67,8 +67,9 @@ impl_from!(
     ureq::Error,
     serde_json::Error,
     toml::de::Error,
-    toml::ser::Error,
-    keyring::Error
+    toml::ser::Error
 );
+#[cfg(not(target_os = "android"))]
+impl_from!(keyring::Error);
 
 pub type Result<T> = std::result::Result<T, Error>;

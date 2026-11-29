@@ -20,6 +20,7 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
+    #[cfg(not(target_os = "android"))]
     pub fn open(&mut self) {
         let d = rfd::AsyncFileDialog::new()
             .set_title("Open a profiler capture")
@@ -28,6 +29,10 @@ impl Dialogs {
         self.start(Want::Open, Box::pin(d.pick_file()));
     }
 
+    #[cfg(target_os = "android")]
+    pub fn open(&mut self) {}
+
+    #[cfg(not(target_os = "android"))]
     pub fn save(&mut self, chrome: bool, selection: bool) {
         let stamp = chrono_like_stamp();
         let (name, filter, ext) = if chrome {
@@ -39,6 +44,10 @@ impl Dialogs {
         self.start(Want::Save { selection }, Box::pin(d.save_file()));
     }
 
+    #[cfg(target_os = "android")]
+    pub fn save(&mut self, _chrome: bool, _selection: bool) {}
+
+    #[cfg(not(target_os = "android"))]
     fn start(&mut self, want: Want, fut: std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>) {
         if self.pending.is_some() {
             return;

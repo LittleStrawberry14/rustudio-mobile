@@ -25,8 +25,10 @@ impl Editor {
             self.cloud.forget_lists();
             self.start.forget_lists();
         }
-        if self.game.account.open {
+        if self.game.account.open || self.game.account.active_id().is_some() {
             self.game.account.heads(ctx);
+        }
+        if self.game.account.open {
             self.account_popover(ctx);
         }
         self.roblox_destination_window(ctx);
@@ -34,12 +36,15 @@ impl Editor {
 
     /// The account dropdown under the top-right account button.
     fn account_popover(&mut self, ctx: &egui::Context) {
-        const W: f32 = 300.0;
-        let button = self.ui_rects.get("account").copied();
         let screen = ctx.content_rect();
+        let w: f32 = 300.0_f32.min((screen.width() - 16.0).max(220.0));
+        let button = self.ui_rects.get("account").copied();
         let pos = match button {
-            Some(r) => egui::pos2((r.max.x - W).max(screen.min.x + 8.0), r.max.y + 6.0),
-            None => egui::pos2(screen.max.x - W - 8.0, screen.min.y + 40.0),
+            Some(r) => egui::pos2(
+                (r.max.x - w).clamp(screen.min.x + 8.0, (screen.max.x - w - 8.0).max(screen.min.x + 8.0)),
+                (r.max.y + 6.0).min(screen.max.y - 180.0),
+            ),
+            None => egui::pos2((screen.max.x - w - 8.0).max(screen.min.x + 8.0), screen.min.y + 44.0),
         };
         let frame = egui::Frame::new()
             .fill(theme::PANEL_DARK)
@@ -58,9 +63,11 @@ impl Editor {
         .align_alternatives(&[])
         .frame(frame)
         .show(|ui| {
-            ui.set_width(W);
+            ui.set_width(w);
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            self.account_contents(ui);
+            egui::ScrollArea::vertical()
+                .max_height((screen.height() - pos.y - 16.0).max(160.0))
+                .show(ui, |ui| self.account_contents(ui));
         })
         .expect("account popup is open");
         // Click outside (not on the button, which toggles) or Esc closes it.
@@ -149,13 +156,26 @@ impl Editor {
             pad(ui, 14.0, 12.0, |ui| {
                 ui.label(RichText::new("Add account").size(13.0).strong().color(theme::TEXT));
                 ui.add_space(8.0);
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut a.cookie_input)
-                        .password(true)
-                        .hint_text("Paste .ROBLOSECURITY cookie")
-                        .margin(egui::vec2(8.0, 6.0))
-                        .desired_width(f32::INFINITY),
-                );
+                let field = ui.horizontal(|ui| {
+                    let paste_w = if cfg!(target_os = "android") { 52.0 } else { 0.0 };
+                    let te = ui.add(
+                        egui::TextEdit::singleline(&mut a.cookie_input)
+                            .password(true)
+                            .hint_text("Paste .ROBLOSECURITY cookie")
+                            .margin(egui::vec2(8.0, 6.0))
+                            .desired_width((ui.available_width() - paste_w - if paste_w > 0.0 { 6.0 } else { 0.0 }).max(120.0)),
+                    );
+                    if cfg!(target_os = "android") {
+                        if ui.add_sized([48.0, 26.0], egui::Button::new("Paste")).clicked() {
+                            if let Some(clip) = crate::android_bridge::clipboard_get() {
+                                if !clip.trim().is_empty() {
+                                    a.cookie_input = clip.trim().to_string();
+                                }
+                            }
+                        }
+                    }
+                    te
+                }).inner;
                 if a.adding && a.cookie_input.is_empty() && !field.has_focus() && a.add_error.is_none() {
                     field.request_focus();
                 }

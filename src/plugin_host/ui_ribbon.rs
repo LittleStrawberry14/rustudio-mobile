@@ -812,7 +812,18 @@ impl Editor {
         self.plugin_bar.was_plugins_tab = false;
     }
 
-    fn paint_plugin_icon(&mut self, ctx: &egui::Context, p: &egui::Painter, boxr: Rect, icon: &str, tint: Color32, line: Color32) {
+    /// Plugin toolbar groups currently visible to the user (excluding hidden built-in duplicates).
+    pub(crate) fn visible_plugin_groups(&self) -> Vec<RibbonGroup> {
+        self.plugin_bar
+            .model
+            .groups
+            .iter()
+            .filter(|g| !self.is_hidden_from_plugins_tab(g))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn paint_plugin_icon(&mut self, ctx: &egui::Context, p: &egui::Painter, boxr: Rect, icon: &str, tint: Color32, line: Color32) {
         if icon.trim().is_empty() {
             // Studio's placeholder: an outlined diamond.
             let c = boxr.center();
