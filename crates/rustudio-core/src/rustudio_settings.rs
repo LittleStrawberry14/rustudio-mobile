@@ -642,7 +642,7 @@ pub fn mobile_ui() -> bool {
     saved("mobile_ui")
         .as_ref()
         .and_then(Value::as_bool)
-        .unwrap_or(cfg!(target_os = "android"))
+        .unwrap_or(cfg!(any(target_os = "android", target_os = "ios")))
 }
 
 pub fn set_mobile_ui(on: bool) {
