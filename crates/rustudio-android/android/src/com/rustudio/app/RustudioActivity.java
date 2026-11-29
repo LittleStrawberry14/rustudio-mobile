@@ -86,13 +86,21 @@ public class RustudioActivity extends NativeActivity {
             outAttrs.inputType = InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_FLAG_NO_ENTER_ACTION;
             return new BaseInputConnection(this, false) {
                 @Override
                 public boolean commitText(CharSequence text, int newCursorPosition) {
                     if (text != null && text.length() > 0) {
                         nativeOnImeText(text.toString());
                     }
+                    return true;
+                }
+
+                @Override
+                public boolean performEditorAction(int editorAction) {
+                    nativeOnImeKey(KeyEvent.KEYCODE_ENTER);
                     return true;
                 }
 

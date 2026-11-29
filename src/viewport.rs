@@ -578,7 +578,13 @@ impl Editor {
         let driving_play = self.game.play_game_input();
         let over_selector = native_view_selector
             && !driving_play
-            && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| selector.contains(p)));
+            && ui.input(|i| {
+                i.pointer
+                    .hover_pos()
+                    .or_else(|| i.pointer.interact_pos())
+                    .or_else(|| i.pointer.press_origin())
+                    .is_some_and(|p| selector.contains(p))
+            });
         let resp = ui.allocate_rect(rect, if over_selector { Sense::hover() } else { Sense::click_and_drag() });
         let ctx = ui.ctx().clone();
         let context_menu_open = resp.context_menu_opened();
@@ -1769,7 +1775,7 @@ impl Editor {
             k[10] = center.y.to_bits();
             k
         };
-        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let pointer = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
         let selector_resource = |id: &str| {
             rustudio_core::assets::resolve(id, None).filter(|p| p.is_file()).or_else(|| {
                 let root = rustudio_core::assets::content_dir().canonicalize().ok()?;
@@ -1837,7 +1843,8 @@ impl Editor {
             let bounds = Rect::from_points(&points);
             self.ui_rects.insert(key, bounds);
             let response = ui.interact(bounds, egui::Id::new(key), Sense::click());
-            let inside = pointer.is_some_and(|q| {
+            let hit_pt = pointer.or_else(|| response.interact_pointer_pos());
+            let inside = hit_pt.is_some_and(|q| {
                 let mut sign = 0.0_f32;
                 for i in 0..points.len() {
                     let a=points[i]; let b=points[(i+1)%points.len()];
@@ -1904,7 +1911,8 @@ impl Editor {
                 (Vec2::new(0.0,40.0), -self.game.cam.up())] {
                 let c=center+offset;
                 let d=offset.normalized(); let t=Vec2::new(-d.y,d.x);
-                let r=Rect::from_center_size(c, Vec2::splat(15.0));
+                let hit_sz = if rustudio_core::rustudio_settings::mobile_ui() { 24.0 } else { 15.0 };
+                let r=Rect::from_center_size(c, Vec2::splat(hit_sz));
                 let response=ui.interact(r, egui::Id::new(("view-turn",offset.x as i32,offset.y as i32)),Sense::click());
                 p.add(egui::Shape::convex_polygon(vec![c+d*5.0,c-d*4.0+t*4.0,c-d*4.0-t*4.0],
                     if response.hovered() {Color32::from_rgb(95,162,218)} else {Color32::from_gray(190)},Stroke::NONE));

@@ -68,8 +68,34 @@ pub fn push_ime_text(text: String) {
     if text.is_empty() {
         return;
     }
-    if let Ok(mut q) = IME_QUEUE.lock() {
-        q.push(ImeEvent::Text(text));
+    let Ok(mut q) = IME_QUEUE.lock() else { return };
+    // Android soft keyboards in multi-line mode commonly deliver Enter via
+    // `InputConnection.commitText("\n", 1)` rather than `KEYCODE_ENTER`, while
+    // egui's TextEdit (and our Luau auto-indent handler) ignore control chars
+    // inside `Event::Text` and expect `Event::Key(Key::Enter)`. Split on line
+    // breaks so Enter works identically across all Android IMEs.
+    let mut seg = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' || ch == '\n' {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            if !seg.is_empty() {
+                q.push(ImeEvent::Text(std::mem::take(&mut seg)));
+            }
+            q.push(ImeEvent::Key(egui::Key::Enter));
+        } else if ch == '\t' {
+            if !seg.is_empty() {
+                q.push(ImeEvent::Text(std::mem::take(&mut seg)));
+            }
+            q.push(ImeEvent::Key(egui::Key::Tab));
+        } else {
+            seg.push(ch);
+        }
+    }
+    if !seg.is_empty() {
+        q.push(ImeEvent::Text(seg));
     }
 }
 
@@ -284,4 +310,40 @@ pub fn set_app_paused(paused: bool) {
 
 pub fn is_app_paused() -> bool {
     APP_PAUSED.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ime_text_newlines_become_enter_key_events() {
+        let mut drain = egui::RawInput::default();
+        inject_ime_events(&mut drain);
+
+        push_ime_text("\n".to_string());
+        push_ime_text("if x then\r\nprint(1)".to_string());
+
+        let mut raw = egui::RawInput::default();
+        inject_ime_events(&mut raw);
+
+        let pressed_keys: Vec<egui::Key> = raw
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                _ => None,
+            })
+            .collect();
+        let texts: Vec<&str> = raw
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pressed_keys, vec![egui::Key::Enter, egui::Key::Enter]);
+        assert_eq!(texts, vec!["if x then", "print(1)"]);
+    }
 }

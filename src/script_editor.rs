@@ -448,7 +448,7 @@ impl Editor {
             icons::class_icon(ui, &class, 16.0);
             ui.label(RichText::new(&full_name).strong());
             ui.label(
-                RichText::new(format!("{} lines", buf.text.lines().count().max(1)))
+                RichText::new(format!("{} lines", buf.text.split('\n').count().max(1)))
                     .small()
                     .color(theme::TEXT_DIM),
             );
