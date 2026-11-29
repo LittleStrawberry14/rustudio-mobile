@@ -293,12 +293,14 @@ impl Editor {
             });
             if cancel {
                 self.explorer.renaming = None;
+                crate::android_bridge::hide_keyboard_now();
             } else if commit {
                 self.explorer.renaming = None;
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     self.game.doc.rename(rr, trimmed);
                 }
+                crate::android_bridge::hide_keyboard_now();
             } else {
                 self.explorer.renaming = Some((rr, text));
             }

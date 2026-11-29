@@ -2501,7 +2501,9 @@ impl RustudioApp {
         let wants_kbd = ctx.egui_wants_keyboard_input()
             || ed.explorer.renaming.is_some()
             || ed.props.editing_active();
-        crate::android_bridge::sync_keyboard(wants_kbd);
+        if crate::android_bridge::sync_keyboard(wants_kbd) {
+            ctx.request_repaint();
+        }
         if wants_kbd
             && ctx.input(|i| i.pointer.primary_released())
             && !crate::android_bridge::is_ime_visible()

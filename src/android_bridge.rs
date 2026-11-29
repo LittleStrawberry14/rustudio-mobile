@@ -119,6 +119,15 @@ pub fn push_ime_keycode(android_keycode: i32) {
 
 /// Drains queued Android IME text/key events into egui's `RawInput`.
 pub fn inject_ime_events(raw: &mut egui::RawInput) {
+    // When our non-modal Android IME host Dialog is open on top of NativeActivity,
+    // Android sends `LostFocus` to the underlying NativeActivity window even though
+    // the user is actively typing into our app. Keep egui focused while the IME is
+    // active so `TextEdit` does not blur or stop accepting injected IME events.
+    if KEYBOARD_SHOWN.load(Ordering::Acquire) && !APP_PAUSED.load(Ordering::Acquire) {
+        raw.focused = true;
+        raw.events
+            .retain(|e| !matches!(e, egui::Event::WindowFocused(false)));
+    }
     let Ok(mut q) = IME_QUEUE.lock() else { return };
     if q.is_empty() {
         return;
@@ -212,7 +221,10 @@ pub fn open_saf_picker() -> bool {
 /// snippet or clipboard button) never dismiss Android's IME.
 const KEYBOARD_HIDE_DEBOUNCE_FRAMES: u8 = 12;
 
-pub fn sync_keyboard(wants_keyboard: bool) {
+/// Synchronizes the Android soft keyboard with `wants_keyboard`.
+/// Returns `true` while a debounced hide is still counting down so the caller
+/// can request another repaint even when the UI is otherwise idle.
+pub fn sync_keyboard(wants_keyboard: bool) -> bool {
     if wants_keyboard {
         HIDE_DEBOUNCE_FRAMES.store(0, Ordering::Relaxed);
         let prev = KEYBOARD_SHOWN.swap(true, Ordering::AcqRel);
@@ -221,6 +233,7 @@ pub fn sync_keyboard(wants_keyboard: bool) {
                 (cb.set_keyboard)(true);
             }
         }
+        false
     } else if KEYBOARD_SHOWN.load(Ordering::Acquire) {
         let count = HIDE_DEBOUNCE_FRAMES.fetch_add(1, Ordering::AcqRel).saturating_add(1);
         if count >= KEYBOARD_HIDE_DEBOUNCE_FRAMES {
@@ -229,7 +242,12 @@ pub fn sync_keyboard(wants_keyboard: bool) {
             if let Some(cb) = CALLBACKS.get() {
                 (cb.set_keyboard)(false);
             }
+            false
+        } else {
+            true
         }
+    } else {
+        false
     }
 }
 

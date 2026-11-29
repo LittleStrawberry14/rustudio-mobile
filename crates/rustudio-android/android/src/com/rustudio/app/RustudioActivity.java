@@ -1,5 +1,6 @@
 package com.rustudio.app;
 
+import android.app.Dialog;
 import android.app.NativeActivity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -7,8 +8,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,11 +21,13 @@ import android.os.VibratorManager;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.DisplayCutout;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
 import android.view.WindowInsetsController;
@@ -31,6 +36,7 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.TextAttribute;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedCallback;
@@ -63,6 +69,7 @@ public class RustudioActivity extends NativeActivity {
     private static native void nativeOnLifecyclePaused(boolean paused);
 
     private ImeProxyView imeView;
+    private Dialog imeDialog;
     private OnBackInvokedCallback backCallback;
     private ViewTreeObserver.OnGlobalLayoutListener layoutListener;
     private int lastImeHeightPx = -1;
@@ -174,8 +181,44 @@ public class RustudioActivity extends NativeActivity {
                 }
 
                 @Override
+                public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+                    return deleteSurroundingText(beforeLength, afterLength);
+                }
+
+                @Override
+                public boolean replaceText(
+                    int start,
+                    int end,
+                    CharSequence text,
+                    int newCursorPosition,
+                    TextAttribute textAttribute
+                ) {
+                    clearComposing();
+                    int del = Math.max(0, end - start);
+                    for (int i = 0; i < del; i++) {
+                        nativeOnImeKey(KeyEvent.KEYCODE_DEL);
+                    }
+                    if (text != null && text.length() > 0) {
+                        nativeOnImeText(text.toString());
+                    }
+                    return true;
+                }
+
+                @Override
+                @SuppressWarnings("deprecation")
                 public boolean sendKeyEvent(KeyEvent event) {
-                    if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (event == null) {
+                        return super.sendKeyEvent(event);
+                    }
+                    if (event.getAction() == KeyEvent.ACTION_MULTIPLE) {
+                        String chars = event.getCharacters();
+                        if (chars != null && !chars.isEmpty()) {
+                            clearComposing();
+                            nativeOnImeText(chars);
+                            return true;
+                        }
+                    }
+                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
                         int code = event.getKeyCode();
                         if (code == KeyEvent.KEYCODE_DEL) {
                             if (composingCodePoints > 0) {
@@ -220,9 +263,11 @@ public class RustudioActivity extends NativeActivity {
             getWindow().setAttributes(lp);
         }
 
-        // Attach the 1x1 invisible IME proxy view so showSoftInput always succeeds.
+        // Create the EditText IME proxy; hosted inside a non-modal transparent
+        // Dialog window above NativeActivity's takeSurface() Vulkan layer so
+        // OEM ROMs (MIUI/HyperOS, OneUI, ColorOS) always render the soft
+        // keyboard on top of the 3D surface while passing all touches through.
         imeView = new ImeProxyView(this);
-        addContentView(imeView, new FrameLayout.LayoutParams(1, 1));
 
         View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -270,6 +315,7 @@ public class RustudioActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        dismissImeDialog();
         View decor = getWindow() != null ? getWindow().getDecorView() : null;
         if (decor != null && layoutListener != null) {
             decor.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
@@ -306,6 +352,7 @@ public class RustudioActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        dismissImeDialog();
         nativeOnLifecyclePaused(true);
         super.onPause();
     }
@@ -341,16 +388,26 @@ public class RustudioActivity extends NativeActivity {
     }
 
     private void pollImeHeight() {
-        View decor = getWindow() != null ? getWindow().getDecorView() : null;
-        if (decor == null) return;
+        View activityDecor = getWindow() != null ? getWindow().getDecorView() : null;
+        View dialogDecor = (imeDialog != null && imeDialog.isShowing() && imeDialog.getWindow() != null)
+            ? imeDialog.getWindow().getDecorView()
+            : null;
         int imeHeight = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsets insets = decor.getRootWindowInsets();
-            if (insets != null && insets.isVisible(WindowInsets.Type.ime())) {
-                imeHeight = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            if (dialogDecor != null) {
+                WindowInsets insets = dialogDecor.getRootWindowInsets();
+                if (insets != null && insets.isVisible(WindowInsets.Type.ime())) {
+                    imeHeight = Math.max(imeHeight, insets.getInsets(WindowInsets.Type.ime()).bottom);
+                }
             }
-        } else {
-            imeHeight = measureVisibleFrameImeHeight(decor);
+            if (activityDecor != null) {
+                WindowInsets insets = activityDecor.getRootWindowInsets();
+                if (insets != null && insets.isVisible(WindowInsets.Type.ime())) {
+                    imeHeight = Math.max(imeHeight, insets.getInsets(WindowInsets.Type.ime()).bottom);
+                }
+            }
+        } else if (activityDecor != null) {
+            imeHeight = measureVisibleFrameImeHeight(activityDecor);
         }
         reportImeHeight(imeHeight);
     }
@@ -408,51 +465,129 @@ public class RustudioActivity extends NativeActivity {
         }
     }
 
-    @SuppressWarnings("deprecation")
-    public void showSoftKeyboard() {
-        runOnUiThread(() -> {
-            if (imeView == null) return;
-            if (getWindow() != null) {
-                getWindow().clearFlags(
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+    private void ensureImeDialog() {
+        if (isFinishing() || isDestroyed() || imeView == null) return;
+        if (imeDialog != null && imeDialog.isShowing()) return;
+        try {
+            if (imeView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) imeView.getParent()).removeView(imeView);
+            }
+            Dialog d = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+            d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            d.setContentView(imeView, new ViewGroup.LayoutParams(1, 1));
+            d.setCanceledOnTouchOutside(false);
+            d.setCancelable(true);
+            d.setOnDismissListener(dialog -> {
+                if (imeView != null) {
+                    imeView.resetComposing();
+                }
+                reportImeHeight(0);
+                applyImmersiveMode();
+            });
+            Window w = d.getWindow();
+            if (w != null) {
+                w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                w.clearFlags(
+                    WindowManager.LayoutParams.FLAG_DIM_BEHIND
+                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
                 );
+                w.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.width = 1;
+                lp.height = 1;
+                lp.x = 0;
+                lp.y = 0;
+                lp.gravity = Gravity.TOP | Gravity.START;
+                lp.dimAmount = 0.0f;
+                lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+                w.setAttributes(lp);
+                View dDecor = w.getDecorView();
+                if (dDecor != null) {
+                    dDecor.setOnApplyWindowInsetsListener((v, insets) -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            int h = insets.isVisible(WindowInsets.Type.ime())
+                                ? insets.getInsets(WindowInsets.Type.ime()).bottom
+                                : 0;
+                            reportImeHeight(h);
+                        }
+                        return v.onApplyWindowInsets(insets);
+                    });
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        dDecor.setWindowInsetsAnimationCallback(
+                            new WindowInsetsAnimation.Callback(
+                                WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE
+                            ) {
+                                @Override
+                                public WindowInsets onProgress(
+                                    WindowInsets insets,
+                                    List<WindowInsetsAnimation> runningAnimations
+                                ) {
+                                    int h = insets.isVisible(WindowInsets.Type.ime())
+                                        ? insets.getInsets(WindowInsets.Type.ime()).bottom
+                                        : 0;
+                                    reportImeHeight(h);
+                                    return insets;
+                                }
+
+                                @Override
+                                public void onEnd(WindowInsetsAnimation animation) {
+                                    pollImeHeight();
+                                }
+                            }
+                        );
+                    }
+                }
             }
+            d.show();
+            imeDialog = d;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void dismissImeDialog() {
+        if (imeDialog != null) {
+            try {
+                if (imeDialog.isShowing()) {
+                    imeDialog.dismiss();
+                }
+            } catch (Throwable ignored) {
+            }
+            imeDialog = null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void triggerImeShowNow() {
+        if (imeView == null || imeDialog == null || !imeDialog.isShowing()) return;
+        imeView.setFocusable(true);
+        imeView.setFocusableInTouchMode(true);
+        imeView.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.restartInput(imeView);
+            boolean shown = imm.showSoftInput(imeView, 0);
+            if (!shown) {
+                imm.showSoftInput(imeView, InputMethodManager.SHOW_FORCED);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController wic = imeView.getWindowInsetsController();
+            if (wic != null) {
+                wic.show(WindowInsets.Type.ime());
+            }
+        }
+    }
+
+    public void showSoftKeyboard() {
+        runOnUiThread(() -> {
+            if (imeView == null || isFinishing() || isDestroyed()) return;
             imeView.resetComposing();
-            imeView.setFocusable(true);
-            imeView.setFocusableInTouchMode(true);
-            imeView.requestFocus();
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) {
-                imm.restartInput(imeView);
-                boolean shown = imm.showSoftInput(imeView, 0);
-                if (!shown) {
-                    imm.showSoftInput(imeView, InputMethodManager.SHOW_FORCED);
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                WindowInsetsController wic = imeView.getWindowInsetsController();
-                if (wic != null) {
-                    wic.show(WindowInsets.Type.ime());
-                }
-            }
-            imeView.post(() -> {
-                if (imeView == null) return;
-                imeView.requestFocus();
-                InputMethodManager imm2 = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm2 != null) {
-                    boolean shown = imm2.showSoftInput(imeView, 0);
-                    if (!shown) {
-                        imm2.showSoftInput(imeView, InputMethodManager.SHOW_FORCED);
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    WindowInsetsController wic = imeView.getWindowInsetsController();
-                    if (wic != null) {
-                        wic.show(WindowInsets.Type.ime());
-                    }
-                }
-            });
+            ensureImeDialog();
+            triggerImeShowNow();
+            imeView.postDelayed(this::triggerImeShowNow, 80);
+            imeView.postDelayed(this::triggerImeShowNow, 220);
             View decor = getWindow() != null ? getWindow().getDecorView() : null;
             if (decor != null) {
                 decor.postDelayed(this::pollImeHeight, 180);
@@ -468,7 +603,7 @@ public class RustudioActivity extends NativeActivity {
             }
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             View target = imeView != null ? imeView : getWindow().getDecorView();
-            if (imm != null && target != null) {
+            if (imm != null && target != null && target.getWindowToken() != null) {
                 imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && imeView != null) {
@@ -477,6 +612,7 @@ public class RustudioActivity extends NativeActivity {
                     wic.hide(WindowInsets.Type.ime());
                 }
             }
+            dismissImeDialog();
             applyImmersiveMode();
             View decor = getWindow() != null ? getWindow().getDecorView() : null;
             if (decor != null) {
