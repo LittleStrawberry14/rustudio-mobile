@@ -333,18 +333,32 @@ public class RustudioActivity extends NativeActivity {
 
     public void showSoftKeyboard() {
         runOnUiThread(() -> {
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null && imeView != null) {
-                imeView.requestFocus();
-                imm.showSoftInput(imeView, InputMethodManager.SHOW_IMPLICIT);
+            if (imeView == null) return;
+            imeView.requestFocus();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController wic = imeView.getWindowInsetsController();
+                if (wic != null) {
+                    wic.show(WindowInsets.Type.ime());
+                }
             }
+            imeView.post(() -> {
+                if (imeView == null) return;
+                imeView.requestFocus();
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(imeView, 0);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowInsetsController wic = imeView.getWindowInsetsController();
+                    if (wic != null) {
+                        wic.show(WindowInsets.Type.ime());
+                    }
+                }
+            });
             View decor = getWindow() != null ? getWindow().getDecorView() : null;
             if (decor != null) {
-                decor.postDelayed(() -> {
-                    decor.requestApplyInsets();
-                    pollImeHeight();
-                }, 150);
-                decor.postDelayed(this::pollImeHeight, 400);
+                decor.postDelayed(this::pollImeHeight, 180);
+                decor.postDelayed(this::pollImeHeight, 420);
             }
         });
     }
@@ -356,13 +370,16 @@ public class RustudioActivity extends NativeActivity {
             if (imm != null && target != null) {
                 imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && imeView != null) {
+                WindowInsetsController wic = imeView.getWindowInsetsController();
+                if (wic != null) {
+                    wic.hide(WindowInsets.Type.ime());
+                }
+            }
             applyImmersiveMode();
             View decor = getWindow() != null ? getWindow().getDecorView() : null;
             if (decor != null) {
-                decor.postDelayed(() -> {
-                    decor.requestApplyInsets();
-                    pollImeHeight();
-                }, 150);
+                decor.postDelayed(this::pollImeHeight, 180);
             }
         });
     }

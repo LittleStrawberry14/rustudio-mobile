@@ -589,8 +589,11 @@ impl Editor {
                 && ui.input(|i| {
                     i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !edit_rect.contains(p))
                 });
-            if grace || !clicked_out {
+            if grace || edit.clicked() {
                 edit.request_focus();
+            }
+            if edit.clicked() {
+                crate::android_bridge::show_keyboard_now();
             }
             let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             if esc {
@@ -856,7 +859,7 @@ impl Editor {
             RowAction::StartRename(r) => {
                 let name = self.game.doc.dom.get_by_ref(r).map(|i| i.name.clone()).unwrap_or_default();
                 self.explorer.renaming = Some((r, name));
-                self.explorer.rename_grace = 3;
+                self.explorer.rename_grace = 8;
                 crate::android_bridge::show_keyboard_now();
             }
             RowAction::Rename(r, name) => {

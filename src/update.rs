@@ -16,7 +16,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// GitHub's latest release: never a draft or a pre-release, so a stable
 /// build is only ever offered stable releases.
+#[cfg(target_os = "android")]
+const FEED: &str = "https://api.github.com/repos/rustudio-org/rustudio-mobile/releases/latest";
+#[cfg(not(target_os = "android"))]
 const FEED: &str = "https://api.github.com/repos/rippelz/rustudio/releases/latest";
+#[cfg(target_os = "android")]
+const RELEASES_PAGE: &str = "https://github.com/rustudio-org/rustudio-mobile/releases";
+#[cfg(not(target_os = "android"))]
+const RELEASES_PAGE: &str = "https://github.com/rippelz/rustudio/releases";
 const SNOOZE: Duration = Duration::from_secs(12 * 3600);
 
 #[derive(Clone)]
@@ -200,11 +207,26 @@ impl Updater {
                                 let secondary = |text: &str| egui::Button::new(RichText::new(text).color(theme::TEXT)).fill(egui::Color32::TRANSPARENT).min_size(egui::vec2(0.0, 26.0));
                                 match &stage {
                                     Stage::Available(r) => {
-                                        if !source_build() && r.asset.is_some() && ui.add(primary("Update")).clicked() {
-                                            self.install(r.clone());
-                                        }
-                                        if ui.add(secondary("What's new")).clicked() {
-                                            ctx.open_url(egui::OpenUrl::new_tab(&r.page));
+                                        if cfg!(target_os = "android") {
+                                            let dl = r
+                                                .asset
+                                                .as_ref()
+                                                .map(|(_, u)| u.as_str())
+                                                .unwrap_or(r.page.as_str());
+                                            if ui.add(primary("Download APK")).clicked() {
+                                                crate::android_bridge::open_url(dl);
+                                                close = true;
+                                            }
+                                            if ui.add(secondary("What's new")).clicked() {
+                                                crate::android_bridge::open_url(&r.page);
+                                            }
+                                        } else {
+                                            if !source_build() && r.asset.is_some() && ui.add(primary("Update")).clicked() {
+                                                self.install(r.clone());
+                                            }
+                                            if ui.add(secondary("What's new")).clicked() {
+                                                ctx.open_url(egui::OpenUrl::new_tab(&r.page));
+                                            }
                                         }
                                     }
                                     Stage::Installed(_) => {
@@ -339,7 +361,11 @@ fn version_of(tag: &str) -> Option<Version> {
 }
 
 fn asset_suffix() -> Option<&'static str> {
-    if cfg!(target_os = "macos") {
+    if cfg!(all(target_os = "android", target_arch = "aarch64")) {
+        Some("android-arm64-v8a.apk")
+    } else if cfg!(all(target_os = "android", target_arch = "x86_64")) {
+        Some("android-x86_64.apk")
+    } else if cfg!(target_os = "macos") {
         Some("macos-universal.zip")
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         Some("windows-x64.zip")
@@ -375,7 +401,7 @@ fn check() -> Result<Option<Release>, String> {
     let sums = assets.iter().find(|(n, _)| n == "SHA256SUMS").map(|(_, u)| u.clone());
     Ok(Some(Release {
         version: tag.trim_start_matches('v').to_string(),
-        page: feed["html_url"].as_str().unwrap_or("https://github.com/rippelz/rustudio/releases").to_string(),
+        page: feed["html_url"].as_str().unwrap_or(RELEASES_PAGE).to_string(),
         asset,
         sums,
     }))

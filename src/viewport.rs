@@ -713,9 +713,15 @@ impl Editor {
             self.game.vf_scene.set_viewport_frames(&self.game.doc, &roots);
             self.game.vf_scene.sync(&mut self.game.doc);
         }
-        let pointer = resp.hover_pos();
+        // On touchscreens `hover_pos()` is `None` on touch-down and touch-release,
+        // so fall back to `interact_pointer_pos()` and always compute gizmo handles
+        // while any touch is active so tap-to-select and gizmo drags never miss.
+        let pointer = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
+        let has_touch = ctx.input(|i| i.any_touches() || i.pointer.any_down());
         let plugin_owns_viewport = self.native_plugins_own_viewport();
-        let handles = if !plugin_owns_viewport && (pointer.is_some() || resp.drag_started_by(PointerButton::Primary)) {
+        let handles = if !plugin_owns_viewport
+            && (pointer.is_some() || has_touch || resp.drag_started_by(PointerButton::Primary))
+        {
             self.handles(rect)
         } else {
             Vec::new()

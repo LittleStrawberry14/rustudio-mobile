@@ -2853,14 +2853,11 @@ impl Editor {
         }
 
         let ime_open = ime_h > 40.0;
-        let scripts_expanded = drawer == MobileDrawer::Scripts
-            && (self.mobile_ui.scripts_fullscreen || (!portrait && ime_open));
+        let scripts_expanded = drawer == MobileDrawer::Scripts && self.mobile_ui.scripts_fullscreen;
         let drawer_rect = if portrait {
-            let safe_top = screen.min.y + insets[1].max(4.0) + if ime_open || scripts_expanded { 4.0 } else { 48.0 };
+            let safe_top = screen.min.y + insets[1].max(4.0) + if scripts_expanded { 4.0 } else { 48.0 };
             let bottom = if ime_open {
                 (screen.max.y - ime_h - 4.0).max(safe_top + 110.0)
-            } else if scripts_expanded {
-                (screen.max.y - insets[3].max(8.0) - 46.0).max(safe_top + 180.0)
             } else {
                 (screen.max.y - insets[3].max(8.0) - 46.0).max(safe_top + 180.0)
             };
@@ -2881,7 +2878,7 @@ impl Editor {
             } else {
                 (screen.width() * 0.38).clamp(250.0, 360.0)
             };
-            let top = screen.min.y + insets[1].max(4.0) + if ime_open || scripts_expanded { 2.0 } else { 46.0 };
+            let top = screen.min.y + insets[1].max(4.0) + if scripts_expanded { 2.0 } else { 46.0 };
             let bottom = if ime_open {
                 (screen.max.y - ime_h - 4.0).max(top + 84.0)
             } else {
@@ -2898,8 +2895,10 @@ impl Editor {
             Vec2::new((1.0 - ease) * (drawer_rect.width() * 0.45 + 32.0), 0.0)
         };
 
+        // Keep LayerId/Order stable across IME open/close so TextEdits inside the
+        // drawer never lose focus when the Android keyboard animates in or out.
         egui::Area::new(egui::Id::new("mobile_drawer_sheet"))
-            .order(if scripts_expanded || ime_open { egui::Order::Foreground } else { egui::Order::Middle })
+            .order(if scripts_expanded { egui::Order::Foreground } else { egui::Order::Middle })
             .fixed_pos(drawer_rect.min + slide_off)
             .interactable(self.mobile_ui.open_drawer.is_some())
             .show(ctx, |ui| {

@@ -47,6 +47,7 @@ static KEYBOARD_SHOWN: AtomicBool = AtomicBool::new(false);
 static ORIENTATION_MODE: AtomicU8 = AtomicU8::new(0); // 0=Auto, 1=Landscape, 2=Portrait
 static HAPTICS_ENABLED: AtomicBool = AtomicBool::new(true);
 static APP_PAUSED: AtomicBool = AtomicBool::new(false);
+static LAST_CLIPBOARD: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn register_host_callbacks(cb: HostCallbacks) {
     let _ = CALLBACKS.set(cb);
@@ -224,10 +225,22 @@ pub fn orientation_label(mode: u8) -> &'static str {
 }
 
 pub fn clipboard_get() -> Option<String> {
-    CALLBACKS.get().and_then(|cb| (cb.clipboard_get)())
+    let sys = CALLBACKS
+        .get()
+        .and_then(|cb| (cb.clipboard_get)())
+        .filter(|s| !s.is_empty());
+    if sys.is_some() {
+        return sys;
+    }
+    LAST_CLIPBOARD.lock().ok().and_then(|g| g.clone())
 }
 
 pub fn clipboard_set(text: &str) {
+    if !text.is_empty() {
+        if let Ok(mut g) = LAST_CLIPBOARD.lock() {
+            *g = Some(text.to_string());
+        }
+    }
     if let Some(cb) = CALLBACKS.get() {
         (cb.clipboard_set)(text);
     }
