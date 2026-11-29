@@ -46,10 +46,25 @@ fn now_ms() -> u64 {
 }
 
 /// The blob's file for this adapter under `dir` (None: a backend without a
-/// pipeline cache, OpenGL and the rest).
+/// pipeline cache, OpenGL and the rest). Keyed by package version so shader
+/// updates never hand stale blobs to mobile Vulkan drivers.
 fn file_for(dir: &std::path::Path, info: &wgpu::AdapterInfo) -> Option<PathBuf> {
     let key = wgpu::util::pipeline_cache_key(info)?;
-    Some(dir.join("pipelines").join(format!("{key}.bin")))
+    Some(dir.join("pipelines").join(format!("{key}-v{}.bin", env!("CARGO_PKG_VERSION"))))
+}
+
+fn prune_old_caches(pipelines_dir: &std::path::Path, keep: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(pipelines_dir) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p == keep {
+            continue;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with("wgpu_pipeline_cache_") && name.ends_with(".bin") {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
 }
 
 /// Makes the process's cache for `device`, primed with the blob a previous
@@ -66,6 +81,31 @@ pub fn init(device: &wgpu::Device, info: &wgpu::AdapterInfo, dir: PathBuf) {
             return None;
         }
         let path = file_for(&dir, info)?;
+        let pipelines_dir = path.parent().map(std::path::Path::to_path_buf)?;
+        prune_old_caches(&pipelines_dir, &path);
+
+        // On Android, guard against vendor Vulkan drivers that SIGSEGV inside
+        // vkCreatePipelineCache / vkCreateGraphicsPipelines with a cached blob.
+        // If a previous launch crashed while building pipelines, disable the
+        // disk cache for this app version so the app never crash-loops.
+        let building = pipelines_dir.join(format!(".building-v{}", env!("CARGO_PKG_VERSION")));
+        let disabled = pipelines_dir.join(format!(".disabled-v{}", env!("CARGO_PKG_VERSION")));
+        if cfg!(target_os = "android") {
+            if disabled.is_file() {
+                log::warn!("pipeline cache: disabled for v{} after earlier driver crash", env!("CARGO_PKG_VERSION"));
+                return None;
+            }
+            if building.is_file() {
+                log::warn!("pipeline cache: previous launch crashed during pipeline compile; removing cache and disabling for v{}", env!("CARGO_PKG_VERSION"));
+                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(&building);
+                let _ = std::fs::write(&disabled, b"1");
+                return None;
+            }
+            let _ = std::fs::create_dir_all(&pipelines_dir);
+            let _ = std::fs::write(&building, b"1");
+        }
+
         let data = std::fs::read(&path).ok();
         let t0 = Instant::now();
         // SAFETY: the data is what `get_data` of a cache made here returned
@@ -107,6 +147,14 @@ pub fn current() -> Option<&'static wgpu::PipelineCache> {
 /// it), or at once with `force`. Cheap otherwise: called once a frame.
 pub fn save(force: bool) {
     let Some(c) = CACHE.get().and_then(|c| c.as_ref()) else { return };
+    if cfg!(target_os = "android") {
+        if let Some(dir) = c.path.parent() {
+            let building = dir.join(format!(".building-v{}", env!("CARGO_PKG_VERSION")));
+            if building.is_file() {
+                let _ = std::fs::remove_file(&building);
+            }
+        }
+    }
     let made = MADE.load(Ordering::Relaxed);
     let Ok(mut saved) = c.saved.try_lock() else { return };
     if made == saved.0 {
@@ -169,7 +217,13 @@ mod tests {
             limit_bucket: None,
         };
         let f = file_for(std::path::Path::new("/c"), &info).unwrap();
-        assert_eq!(f, PathBuf::from("/c/pipelines/wgpu_pipeline_cache_vulkan_20803_100859905.bin"));
+        assert_eq!(
+            f,
+            PathBuf::from(format!(
+                "/c/pipelines/wgpu_pipeline_cache_vulkan_20803_100859905-v{}.bin",
+                env!("CARGO_PKG_VERSION")
+            ))
+        );
         let mut gl = info.clone();
         gl.backend = wgpu::Backend::Gl;
         assert!(file_for(std::path::Path::new("/c"), &gl).is_none());
