@@ -169,19 +169,57 @@ impl QuickLogin {
     /// (the reason went to `on_status`).
     pub fn wait(&self, stop: &dyn Fn() -> bool, on_status: &mut dyn FnMut(&QuickStatus)) -> Result<Option<String>> {
         let mut last = QuickStatus::Created;
+        let started = std::time::Instant::now();
         loop {
             if stop() {
                 return Ok(None);
             }
-            let now = self.status()?;
-            if now != last {
-                on_status(&now);
-                last = now.clone();
-            }
-            match now {
-                QuickStatus::Validated => return self.finish().map(Some),
-                QuickStatus::Cancelled | QuickStatus::Expired => return Ok(None),
-                _ => {}
+            match self.status() {
+                Ok(now) => {
+                    if now != last {
+                        on_status(&now);
+                        last = now.clone();
+                    }
+                    match now {
+                        QuickStatus::Validated => {
+                            // Retry transient socket aborts (e.g. Android waking from
+                            // background right as the user returns from the browser).
+                            let mut last_err = None;
+                            for attempt in 0..4 {
+                                if stop() {
+                                    return Ok(None);
+                                }
+                                match self.finish() {
+                                    Ok(c) => return Ok(Some(c)),
+                                    Err(e) => {
+                                        let msg = e.to_string();
+                                        let transient = msg.contains("io:")
+                                            || msg.contains("connection")
+                                            || msg.contains("timed out")
+                                            || msg.contains("dns");
+                                        if !transient || attempt == 3 {
+                                            return Err(e);
+                                        }
+                                        last_err = Some(e);
+                                        std::thread::sleep(Duration::from_millis(500));
+                                    }
+                                }
+                            }
+                            return Err(last_err.unwrap_or_else(|| err("sign-in interrupted")));
+                        }
+                        QuickStatus::Cancelled | QuickStatus::Expired => return Ok(None),
+                        _ => {}
+                    }
+                }
+                Err(e) => {
+                    // Android freezes/aborts background sockets (os error 103:
+                    // ECONNABORTED) while the user switches to Chrome or the
+                    // Roblox app to confirm the code. Keep waiting until the
+                    // user switches back or the code's 6-minute window expires.
+                    if started.elapsed() >= Duration::from_secs(360) {
+                        return Err(e);
+                    }
+                }
             }
             // Short sleeps so Cancel takes effect quickly.
             for _ in 0..8 {
