@@ -140,7 +140,7 @@ impl GpuCaps {
     /// (as Studio does through quality level 16), which also leaves out the
     /// 4x-only HBAO.
     pub fn sampled_msaa(&self) -> bool {
-        self.backend != wgpu::Backend::Gl
+        self.backend != wgpu::Backend::Gl && !cfg!(target_os = "android")
     }
 
     /// Compute shaders (skinning, HBAO, light grid builds).
@@ -189,6 +189,9 @@ impl GpuCaps {
     pub fn weak_reason(&self) -> Option<String> {
         if self.device_type == wgpu::DeviceType::Cpu {
             return Some("software adapter".into());
+        }
+        if cfg!(target_os = "android") {
+            return Some("mobile GPU".into());
         }
         if self.backend == wgpu::Backend::Gl {
             return Some("OpenGL backend".into());

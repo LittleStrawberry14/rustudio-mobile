@@ -898,7 +898,13 @@ pub fn weak_gpu() -> bool {
 
 /// A Performance row's default when nothing is saved or set.
 fn choice_default(key: &str) -> Option<&'static str> {
-    (key == "quality" && weak_gpu()).then_some("automatic")
+    match key {
+        "quality" if weak_gpu() => Some("automatic"),
+        // High-DPI mobile screens draw 4x fewer 3D pixels at 50% while keeping
+        // UI text and touch controls sharp at native DPI.
+        "resolution" if cfg!(target_os = "android") => Some("50"),
+        _ => None,
+    }
 }
 
 pub fn performance_choice(key: &str) -> usize {
