@@ -80,12 +80,16 @@ impl Editor {
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if outside || esc {
             self.game.account.open = false;
-            if let Some(q) = &self.game.account.quick {
-                q.cancel();
+            // On mobile, keep an in-flight Quick Sign-in alive when tapping
+            // outside or switching to the browser; only Cancel aborts it.
+            if !cfg!(target_os = "android") || esc {
+                if let Some(q) = &self.game.account.quick {
+                    q.cancel();
+                }
+                self.game.account.adding = false;
+                self.game.account.cookie_input.clear();
+                self.game.account.add_error = None;
             }
-            self.game.account.adding = false;
-            self.game.account.cookie_input.clear();
-            self.game.account.add_error = None;
         }
     }
 
@@ -176,7 +180,12 @@ impl Editor {
                     }
                     te
                 }).inner;
-                if a.adding && a.cookie_input.is_empty() && !field.has_focus() && a.add_error.is_none() {
+                if !cfg!(target_os = "android")
+                    && a.adding
+                    && a.cookie_input.is_empty()
+                    && !field.has_focus()
+                    && a.add_error.is_none()
+                {
                     field.request_focus();
                 }
                 ui.add_space(6.0);
@@ -204,8 +213,34 @@ impl Editor {
                                         ui.label(RichText::new("Enter this code on Roblox").size(12.0).color(theme::TEXT_DIM));
                                         ui.add_space(4.0);
                                         ui.label(RichText::new(c).size(26.0).monospace().strong().color(theme::TEXT));
-                                        ui.add_space(4.0);
-                                        if ui.link(RichText::new("Open the page again").size(11.5)).clicked() {
+                                        ui.add_space(6.0);
+                                        if cfg!(target_os = "android") {
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(RichText::new("Copy code").size(12.0).color(theme::TEXT))
+                                                            .fill(theme::PANEL_ALT)
+                                                            .min_size(egui::vec2(96.0, 28.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    crate::android_bridge::clipboard_set(c);
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(RichText::new("Open Roblox ↗").size(12.0).color(egui::Color32::WHITE))
+                                                            .fill(theme::ACCENT)
+                                                            .min_size(egui::vec2(118.0, 28.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    crate::android_bridge::clipboard_set(c);
+                                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                                        rustudio_account::quick_login::CONFIRM_URL,
+                                                    ));
+                                                }
+                                            });
+                                        } else if ui.link(RichText::new("Open the page again").size(11.5)).clicked() {
                                             q.opened = false;
                                         }
                                     }
@@ -217,9 +252,17 @@ impl Editor {
                                 ui.label(RichText::new(note).size(11.5).color(theme::TEXT_DIM));
                             });
                         });
-                    if code.is_some() && !q.opened {
-                        q.opened = true;
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(rustudio_account::quick_login::CONFIRM_URL));
+                    if let Some(c) = &code {
+                        if !q.opened {
+                            q.opened = true;
+                            if cfg!(target_os = "android") {
+                                // Copy code automatically so the user can read it first and
+                                // tap "Open Roblox" without being yanked away prematurely.
+                                crate::android_bridge::clipboard_set(c);
+                            } else {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(rustudio_account::quick_login::CONFIRM_URL));
+                            }
+                        }
                     }
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
                 } else {

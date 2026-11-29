@@ -420,6 +420,10 @@ impl Editor {
             || self.mobile_ui.menu_open
             || self.mobile_ui.insert_open
             || self.mobile_ui.open_dropdown.is_some()
+            || self.ui.studio_settings.open
+            || self.cloud.settings_open
+            || self.plugin_store.ui.open
+            || self.game.account.open
         {
             self.mobile_ui.joystick_touch = None;
             self.mobile_ui.joystick_mouse_origin = None;
@@ -3658,7 +3662,80 @@ impl Editor {
                                                 .corner_radius(CornerRadius::same(8));
                                                 if ui.add_sized([res_w, 30.0], btn).clicked() {
                                                     android_bridge::haptic(HapticKind::Tick);
-                                                    rustudio_core::rustudio_settings::set_choice("resolution", id, "100");
+                                                    let res_def = if cfg!(target_os = "android") { "50" } else { "100" };
+                                                    rustudio_core::rustudio_settings::set_choice("resolution", id, res_def);
+                                                    rustudio_core::rustudio_settings::flush();
+                                                }
+                                            }
+                                        });
+
+                                        ui.add_space(4.0);
+                                        section_hdr(ui, "GRAPHICS");
+                                        let q_mode = rustudio_core::rustudio_settings::performance_value("quality");
+                                        let d_mode = rustudio_core::rustudio_settings::performance_value("detail");
+                                        let cur_gfx = if q_mode == "automatic" {
+                                            "auto"
+                                        } else {
+                                            match d_mode {
+                                                "low" => "low",
+                                                "medium" => "med",
+                                                _ => "high",
+                                            }
+                                        };
+                                        let gfx_opts = [("auto", "Auto"), ("low", "Low"), ("med", "Med"), ("high", "High")];
+                                        let gfx_w = ((inner_w - 4.0 * 3.0) / 4.0).floor().max(52.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            for (id, lbl) in gfx_opts {
+                                                let active = cur_gfx == id;
+                                                let btn = egui::Button::new(
+                                                    RichText::new(lbl)
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(if active { Color32::WHITE } else { theme::TEXT }),
+                                                )
+                                                .fill(if active {
+                                                    theme::ACCENT
+                                                } else {
+                                                    Color32::from_rgba_unmultiplied(255, 255, 255, 11)
+                                                })
+                                                .corner_radius(CornerRadius::same(8));
+                                                if ui.add_sized([gfx_w, 30.0], btn).clicked() {
+                                                    android_bridge::haptic(HapticKind::Tick);
+                                                    let q_def = if rustudio_core::rustudio_settings::weak_gpu() {
+                                                        "automatic"
+                                                    } else {
+                                                        "manual"
+                                                    };
+                                                    match id {
+                                                        "auto" => {
+                                                            rustudio_core::rustudio_settings::set_choice("quality", "automatic", q_def);
+                                                        }
+                                                        "low" => {
+                                                            rustudio_core::rustudio_settings::set_choice("quality", "manual", q_def);
+                                                            rustudio_core::rustudio_settings::set_choice("detail", "low", "high");
+                                                            rustudio_core::rustudio_settings::set_choice("shadows", "off", "full");
+                                                            rustudio_core::rustudio_settings::set_choice("ssao", "off", "on");
+                                                            rustudio_core::rustudio_settings::set_choice("bloom", "off", "on");
+                                                            rustudio_core::rustudio_settings::set_choice("grass", "off", "full");
+                                                        }
+                                                        "med" => {
+                                                            rustudio_core::rustudio_settings::set_choice("quality", "manual", q_def);
+                                                            rustudio_core::rustudio_settings::set_choice("detail", "medium", "high");
+                                                            rustudio_core::rustudio_settings::set_choice("shadows", "reduced", "full");
+                                                            rustudio_core::rustudio_settings::set_choice("ssao", "off", "on");
+                                                            rustudio_core::rustudio_settings::set_choice("bloom", "off", "on");
+                                                            rustudio_core::rustudio_settings::set_choice("grass", "reduced", "full");
+                                                        }
+                                                        _ => {
+                                                            rustudio_core::rustudio_settings::set_choice("quality", "manual", q_def);
+                                                            rustudio_core::rustudio_settings::set_choice("detail", "high", "high");
+                                                            rustudio_core::rustudio_settings::set_choice("shadows", "full", "full");
+                                                            rustudio_core::rustudio_settings::set_choice("ssao", "off", "on");
+                                                            rustudio_core::rustudio_settings::set_choice("bloom", "on", "on");
+                                                            rustudio_core::rustudio_settings::set_choice("grass", "full", "full");
+                                                        }
+                                                    }
                                                     rustudio_core::rustudio_settings::flush();
                                                 }
                                             }

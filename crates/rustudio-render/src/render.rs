@@ -4850,7 +4850,7 @@ impl Renderer {
         let layer = self.materials.cpu.len() as u32;
         self.materials.cpu.push(maps.clone());
         self.materials.layers.insert(maps.pack, layer);
-        let low_vram = crate::gpu_caps::is_low_vram_global();
+        let low_vram = crate::gpu_caps::is_low_vram_global() || cfg!(target_os = "android");
         let target_size = if low_vram {
             (crate::matpack::LAYER_SIZE / 2).max(256)
         } else {
