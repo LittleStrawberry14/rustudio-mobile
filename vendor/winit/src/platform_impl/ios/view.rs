@@ -331,7 +331,8 @@ declare_class!(
         #[method(canPerformAction:withSender:)]
         fn can_perform_action(&self, action: Sel, _sender: Option<&AnyObject>) -> bool {
             if action == sel!(paste:) {
-                UIPasteboard::generalPasteboard().string().is_some()
+                // SAFETY: UIKit invokes this on the main thread.
+                unsafe { UIPasteboard::generalPasteboard().string().is_some() }
             } else {
                 false
             }
@@ -339,7 +340,8 @@ declare_class!(
 
         #[method(paste:)]
         fn paste(&self, _sender: Option<&AnyObject>) {
-            if let Some(text) = UIPasteboard::generalPasteboard().string() {
+            // SAFETY: UIKit invokes this on the main thread.
+            if let Some(text) = unsafe { UIPasteboard::generalPasteboard().string() } {
                 self.handle_insert_text(&text);
             }
         }
