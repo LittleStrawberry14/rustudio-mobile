@@ -331,8 +331,7 @@ declare_class!(
         #[method(canPerformAction:withSender:)]
         fn can_perform_action(&self, action: Sel, _sender: Option<&AnyObject>) -> bool {
             if action == sel!(paste:) {
-                let mtm = MainThreadMarker::new().unwrap();
-                UIPasteboard::generalPasteboard(mtm).string().is_some()
+                UIPasteboard::generalPasteboard().string().is_some()
             } else {
                 false
             }
@@ -340,8 +339,7 @@ declare_class!(
 
         #[method(paste:)]
         fn paste(&self, _sender: Option<&AnyObject>) {
-            let mtm = MainThreadMarker::new().unwrap();
-            if let Some(text) = UIPasteboard::generalPasteboard(mtm).string() {
+            if let Some(text) = UIPasteboard::generalPasteboard().string() {
                 self.handle_insert_text(&text);
             }
         }
