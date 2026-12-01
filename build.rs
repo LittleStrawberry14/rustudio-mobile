@@ -230,7 +230,20 @@ fn ios_clang_rt() {
     }
 }
 
+/// iOS: compile the UIPasteboard glue the clipboard bridge calls
+/// (ios_clipboard.m, used from src/android_bridge.rs).
+fn ios_clipboard() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
+        return;
+    }
+    println!("cargo:rerun-if-changed=ios_clipboard.m");
+    cc::Build::new()
+        .file("ios_clipboard.m")
+        .compile("rustudio_ios_clipboard");
+}
+
 fn main() {
+    ios_clipboard();
     println!("cargo:rerun-if-changed=assets/icons/rustudio.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()

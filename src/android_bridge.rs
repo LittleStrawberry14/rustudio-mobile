@@ -294,6 +294,40 @@ pub fn orientation_label(mode: u8) -> &'static str {
     }
 }
 
+/// iOS reaches the system clipboard directly (ios_clipboard.m,
+/// compiled by build.rs); there is no host to register callbacks.
+/// Without this, clipboard_get only ever saw what the app itself had
+/// copied this session, so the editor's Paste button did nothing for
+/// text copied anywhere else.
+#[cfg(target_os = "ios")]
+mod ios_clipboard {
+    use std::ffi::{CStr, CString};
+
+    extern "C" {
+        fn rustudio_ios_clipboard_get() -> *const std::ffi::c_char;
+        fn rustudio_ios_clipboard_set(text: *const std::ffi::c_char);
+        fn rustudio_ios_clipboard_free(p: *const std::ffi::c_char);
+    }
+
+    pub fn get() -> Option<String> {
+        unsafe {
+            let p = rustudio_ios_clipboard_get();
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            rustudio_ios_clipboard_free(p);
+            Some(s)
+        }
+    }
+
+    pub fn set(text: &str) {
+        if let Ok(c) = CString::new(text) {
+            unsafe { rustudio_ios_clipboard_set(c.as_ptr()) };
+        }
+    }
+}
+
 pub fn clipboard_get() -> Option<String> {
     let sys = CALLBACKS
         .get()
@@ -301,6 +335,10 @@ pub fn clipboard_get() -> Option<String> {
         .filter(|s| !s.is_empty());
     if sys.is_some() {
         return sys;
+    }
+    #[cfg(target_os = "ios")]
+    if let Some(s) = ios_clipboard::get().filter(|s| !s.is_empty()) {
+        return Some(s);
     }
     LAST_CLIPBOARD.lock().ok().and_then(|g| g.clone())
 }
@@ -314,6 +352,8 @@ pub fn clipboard_set(text: &str) {
     if let Some(cb) = CALLBACKS.get() {
         (cb.clipboard_set)(text);
     }
+    #[cfg(target_os = "ios")]
+    ios_clipboard::set(text);
 }
 
 pub fn open_url(url: &str) {
