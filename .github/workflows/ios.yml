@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   check-ios:
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -64,7 +64,7 @@ jobs:
             <key>CFBundleShortVersionString</key>
             <string>0.0.17</string>
             <key>CFBundleVersion</key>
-            <string>1</string>
+            <string>2</string>
             <key>MinimumOSVersion</key>
             <string>17.0</string>
             <key>LSRequiresIPhoneOS</key>
